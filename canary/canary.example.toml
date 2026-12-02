@@ -1,0 +1,12 @@
+# Relative paths are resolved from the directory containing this file.
+# Use an existing Codex home with the authentication and configuration for the probe.
+codex_home = "~/.codex-canary"
+model = "gpt-6.2-sol"
+effort = "high"
+# profile = "canary"
+
+interval_seconds = 21600
+timeout_seconds = 300
+
+database = "canary.sqlite3"
+workdir = "probe-workdir"

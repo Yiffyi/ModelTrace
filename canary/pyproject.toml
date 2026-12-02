@@ -1,0 +1,23 @@
+[project]
+name = "canary"
+version = "0.1.0"
+description = "Periodic model fingerprint monitoring with Codex."
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "loguru>=0.8.0",
+    "numpy>=2.5.5",
+    "rich>=15.0.0",
+    "typer>=0.29.3",
+]
+
+[project.scripts]
+canary = "canary.cli:main"
+
+[[tool.uv.index]]
+url = "https://pypi.org/simple"
+default = true
+
+[build-system]
+requires = ["uv_build>=0.13.1,<0.14.0"]
+build-backend = "uv_build"
