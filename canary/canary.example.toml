@@ -5,7 +5,9 @@ model = "gpt-6.2-sol"
 effort = "high"
 # profile = "canary"
 
-interval_seconds = 21600
+# Minute, hour, day of month, month, day of week. Evaluated in the IANA timezone below.
+cron = "0 */6 * * *"
+timezone = "UTC"
 timeout_seconds = 300
 
 # Maximum samples per check. With no early-stop threshold, sample to this limit.

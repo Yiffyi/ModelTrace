@@ -13,6 +13,7 @@ import time
 import unittest
 from contextlib import closing, contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from itertools import islice
 from pathlib import Path
@@ -28,7 +29,7 @@ from canary.config import ConfigError, load_config
 from canary.cpr import CprAccount
 from canary.detection import Detector
 from canary.events import EventType
-from canary.monitor import check, finish_check, score_samples
+from canary.monitor import check, finish_check, monitor, score_samples
 from canary.runner import ProbeError
 from canary.storage import prepare_database, record_check
 
@@ -46,9 +47,10 @@ class MonitorTest(unittest.TestCase):
             'approval_policy = "https://example.invalid/policy"\n'
         )
         self.config = self.root / "canary.toml"
+        self.future_cron = f"0 {(datetime.now(UTC).hour + 12) % 24} * * *"
         self.config.write_text(
             'codex_home = "home"\nmodel = "gpt-6.2-sol"\neffort = "high"\n'
-            'profile = "invalid-test-profile"\ninterval_seconds = 1\ntimeout_seconds = 10\n'
+            'profile = "invalid-test-profile"\ntimeout_seconds = 10\n'
         )
 
     @contextmanager
@@ -83,8 +85,8 @@ class MonitorTest(unittest.TestCase):
     def test_config_resolves_relative_paths_and_rejects_misspelled_settings(self):
         self.assertEqual(load_config(self.config).codex_home, self.root / "home")
         with self.config.open("a") as stream:
-            stream.write("interval_second = 5\n")
-        with self.assertRaisesRegex(ConfigError, "interval_second"):
+            stream.write('time_zone = "UTC"\n')
+        with self.assertRaisesRegex(ConfigError, "time_zone"):
             load_config(self.config)
 
     def test_cumulative_threshold_confirms_mismatch_without_further_sampling(self):
@@ -176,59 +178,79 @@ class MonitorTest(unittest.TestCase):
                 [(None, None), ("acct-23", None), ("acct-24", "backup@example.com")],
             )
 
-    @unittest.skipUnless(shutil.which("codex") and os.name == "posix", "requires the Codex CLI and POSIX signals")
-    def test_failed_exec_is_recorded_and_daemon_checks_again(self):
+    def test_run_waits_for_configured_cron_and_skips_slots_during_round(self):
+        with self.config.open("a") as stream:
+            stream.write('cron = "*/5 8 * * *"\ntimezone = "Asia/Kathmandu"\n')
+        config = load_config(self.config)
+        current = datetime(2026, 12, 3, 2, 14, 30, tzinfo=UTC)
+        expected = [datetime(2026, 12, 3, 2, minute, tzinfo=UTC) for minute in (15, 30)]
+        started = []
+        suspend = asyncio.sleep
+
+        async def advance(seconds):
+            nonlocal current
+            self.assertGreater(seconds, 0)
+            current += timedelta(seconds=seconds)
+            self.assertLessEqual(current, expected[-1])
+            await suspend(0)
+
+        async def scheduled_check(*_):
+            nonlocal current
+            started.append(current)
+            if len(started) == 2:
+                raise asyncio.CancelledError
+            await suspend(0)
+            current += timedelta(minutes=13)
+            return 2
+
+        with (
+            patch("canary.monitor.utc_now", side_effect=lambda: current),
+            patch("canary.monitor.asyncio.sleep", new=advance),
+            patch("canary.monitor.check", new=scheduled_check),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            asyncio.run(monitor(config, once=False))
+        self.assertEqual(started, expected)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX signals")
+    def test_run_stops_on_sigterm_while_waiting_for_cron(self):
         canary = Path(executable).with_name("canary")
         args = [str(canary), "run", "--config", str(self.config)]
-        env = self.canary_environment()
-        db_path = self.root / "canary.sqlite3"
-        with self.capture_notifications() as (base, received):
-            with self.config.open("a") as stream:
-                stream.write(f'''
-log_file = "logs/canary.log"
-[[notifications]]
-type = "feishu"
-webhook = "{base}/summary-only"
-events = ["round_summary"]
-''')
-            with subprocess.Popen(args, cwd=self.root, env=env, stderr=subprocess.PIPE, text=True) as daemon:
-                try:
-                    deadline = time.monotonic() + 20
-                    while daemon.poll() is None and time.monotonic() < deadline:
-                        if len(received) >= 2:
-                            break
-                        time.sleep(0.1)
-                    else:
-                        self.fail("Canary did not deliver two scheduled round summaries")
-                finally:
+        log_path = self.root / "logs/canary.log"
+        with self.config.open("a") as stream:
+            stream.write(f'cron = "{self.future_cron}"\ntimezone = "UTC"\nlog_file = "logs/canary.log"\n')
+        with subprocess.Popen(
+            args, cwd=self.root, env=self.canary_environment(), stderr=subprocess.PIPE, text=True,
+        ) as daemon:
+            try:
+                deadline = time.monotonic() + 10
+                while daemon.poll() is None and time.monotonic() < deadline:
+                    if log_path.exists() and "下次巡检" in log_path.read_text():
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail("Canary did not enter its scheduled wait")
+            finally:
+                if daemon.poll() is None:
                     daemon.send_signal(signal.SIGTERM)
+                try:
                     _, log = daemon.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    daemon.kill()
+                    daemon.communicate()
+                    raise
         self.assertEqual(daemon.returncode, 0, log)
-        self.assertEqual(received[0][:2], ("/summary-only", [(1, "error")]))
-        self.assertEqual(received[1][:2], ("/summary-only", [(1, "error"), (2, "error")]))
-        file_log = (self.root / "logs/canary.log").read_text()
-        self.assertIn("开始采样", file_log)
+        file_log = log_path.read_text()
+        self.assertNotIn("开始采样", file_log)
         self.assertIn("巡检已停止", file_log)
-        with closing(sqlite3.connect(db_path)) as db:
-            rows = db.execute("SELECT outcome, attempts, error, codex_version, codex_home FROM checks").fetchall()
-        for outcome, attempts, error, version, home in rows:
-            self.assertEqual(outcome, "error")
-            self.assertEqual(len(json.loads(attempts)), 1)
-            self.assertIn("approval_policy", error)
-            self.assertIn("https://example.invalid/policy", error)
-            self.assertIn("codex", version)
-            self.assertEqual(home, str(self.root / "home"))
-        history = subprocess.run(
-            [str(canary), "history", "-c", str(self.config)], cwd=self.root, env=env,
-            check=True, capture_output=True, text=True,
-        )
-        self.assertIn("error", history.stdout)
 
     @unittest.skipUnless(shutil.which("codex"), "requires the Codex CLI")
     def test_check_posts_result_before_summary_to_subscribed_channels(self):
         with self.capture_notifications() as (base, received):
             with self.config.open("a") as stream:
                 stream.write(f'''
+cron = "{self.future_cron}"
+timezone = "UTC"
 [[notifications]]
 type = "bark"
 server = "{base}"
@@ -274,6 +296,15 @@ events = ["round_summary"]
         self.assertRegex(check.stderr, r"round_summary.*HTTP 503")
         self.assertNotIn("local-device-key", check.stderr)
         self.assertNotIn("local-signing-key", check.stderr)
+        with closing(sqlite3.connect(self.root / "canary.sqlite3")) as db:
+            [(attempts, error, version, home)] = db.execute(
+                "SELECT attempts, error, codex_version, codex_home FROM checks"
+            ).fetchall()
+        self.assertEqual(len(json.loads(attempts)), 1)
+        self.assertIn("approval_policy", error)
+        self.assertIn("https://example.invalid/policy", error)
+        self.assertIn("codex", version)
+        self.assertEqual(home, str(self.root / "home"))
 
     def test_cpr_preparation_failure_is_reported_as_a_round_error(self):
         with socket.socket() as unavailable, self.capture_notifications() as (base, received):
@@ -282,6 +313,7 @@ events = ["round_summary"]
             cpr_port = unavailable.getsockname()[1]
             with self.config.open("a") as stream:
                 stream.write(f'''
+timezone = "Asia/Singapore"
 [cpr]
 base_url = "http://127.0.0.1:{cpr_port}"
 admin_api_key = "local-test-key"
@@ -302,6 +334,9 @@ events = ["check_failed", "round_summary"]
         self.assertEqual(len(received), 2)
         failure, summary = (payload["content"]["text"] for _, _, payload in received)
         self.assertIn("检查 #1 · 准备 CPR 巡检", failure)
+        self.assertIn("+08:00", failure)
+        self.assertIn("+08:00", summary)
+        self.assertIn("待测分组 target", summary)
         self.assertIn("待测账号 未知 · 已检查 0 · 跳过 0", summary)
         self.assertIn("检查失败 0", summary)
         self.assertIn("轮级故障 · 准备 CPR 巡检", summary)

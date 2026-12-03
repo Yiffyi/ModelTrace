@@ -74,7 +74,7 @@ def check(config: ConfigFile = Path("canary.toml")) -> None:
 
 @app.command()
 def run(config: ConfigFile = Path("canary.toml")) -> None:
-    """前台持续运行，启动后立即检测。"""
+    """按配置的 cron 表达式和时区定时巡检。"""
     execute(config, once=False)
 
 

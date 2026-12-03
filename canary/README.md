@@ -16,7 +16,18 @@ CODEX_HOME="$HOME/.codex-canary" codex login
 
 编辑复制的 `canary.toml`，将 `model` 和 `effort` 设为要巡检的模型及推理强度。Canary 用 `model` 与库中型号比对。专用 Codex 目录可放置 `config.toml` 来配置 provider。如需选择命名配置，在 Canary TOML 中设置 `profile = "probe"`，对应 `$CODEX_HOME/probe.config.toml`。Canary 将模型和推理强度作为每次执行的显式参数。使用自定义 provider 时，在 daemon 环境中提供该 provider 所需的认证。
 
-`interval_seconds` 控制巡检周期，默认 21600 秒。`timeout_seconds` 控制单次 Codex 调用时限，默认 300 秒。`workdir` 是探针使用的工作目录，建议选择工作项目之外的空目录，以便控制加载的项目指令。`database` 指定 SQLite 历史文件。相对路径都按 Canary 配置文件所在目录解析。完整字段见 [配置样例](canary.example.toml)。
+`timeout_seconds` 控制单次 Codex 调用时限，默认 300 秒。`workdir` 是探针使用的工作目录，建议选择工作项目之外的空目录，以便控制加载的项目指令。`database` 指定 SQLite 历史文件。相对路径都按 Canary 配置文件所在目录解析。完整字段见 [配置样例](canary.example.toml)。
+
+### 定时巡检
+
+在 `canary.toml` 顶层设置五字段 cron 表达式，依次为分钟、小时、月中日期、月份和星期。`timezone` 使用 IANA 时区名。下面的配置在新加坡时间每天 08:00 和 20:00 开始巡检。
+
+```toml
+cron = "0 8,20 * * *"
+timezone = "Asia/Singapore"
+```
+
+默认表达式为 `0 */6 * * *`，默认时区为 `UTC`，每天在 00:00、06:00、12:00、18:00 触发。每半小时巡检一次可设 `cron = "*/30 * * * *"`。常驻进程会打印下一次巡检的当地时间和时区。Bark 和飞书通知也按 `timezone` 显示事件时间及轮次的起止时间。
 
 ### 通过 codex-proxy-rs 轮询账号
 
@@ -59,7 +70,7 @@ uv run --project canary canary run -c ~/.config/modeltrace-canary/canary.toml
 uv run --project canary canary history -c ~/.config/modeltrace-canary/canary.toml --limit 20
 ```
 
-`check` 执行一次，适合验证配置。`run` 在前台常驻，启动后立即检查，并以固定间隔继续。上一轮跨过的调度时间会跳过。同一进程按顺序完成每轮采样。可交给系统服务管理器运行。Ctrl+C 或 SIGTERM 会结束监测。`history` 显示最近的检测结果和样本数。三个命令默认都读取当前目录下的 `canary.toml`。
+`check` 立即执行一次，适合验证配置。`run` 在前台等待下一个 cron 时刻，每轮完成后按当前时间计算下一次触发点。巡检串行执行，期间错过的触发点会跳过。可交给系统服务管理器运行。Ctrl+C 或 SIGTERM 会结束监测。`history` 显示最近的检测结果和样本数。三个命令默认都读取当前目录下的 `canary.toml`。
 
 ## 检测结果
 
@@ -106,4 +117,4 @@ events = ["drift_confirmed", "check_failed", "round_summary"]
 
 每个渠道省略 `events` 时默认订阅 `drift_confirmed` 和 `check_failed`。配置中的 webhook 和密钥应保存在本机私有的 TOML 文件中。飞书若启用关键词校验，可将 `Canary` 加入允许的关键词。
 
-`canary check` 和 `canary run` 都在单次检测结果写入 SQLite 后推送对应事件，正文附记录 ID。只想接收汇总时，设置 `events = ["round_summary"]`。直连模式每轮汇总一次检测，CPR 模式在所有账号处理和清理结束后汇总；待测组为空或 CPR 准备失败时也会发送总结。总结单独列出准备和清理错误，每条最多显示 240 个字符；完整错误可在历史记录中查看。投递失败会记入运行日志，其他渠道继续发送。
+`canary check` 和 `canary run` 都在单次检测结果写入 SQLite 后推送对应事件，正文附记录 ID。只想接收汇总时，设置 `events = ["round_summary"]`。直连模式每轮汇总一次检测，CPR 模式的总结显示配置的待测分组名 `target_group_name`，在所有账号处理和清理结束后发送；待测组为空或 CPR 准备失败时也会发送总结。总结单独列出准备和清理错误，每条最多显示 240 个字符；完整错误可在历史记录中查看。投递失败会记入运行日志，其他渠道继续发送。

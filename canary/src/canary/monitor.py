@@ -6,7 +6,7 @@ from itertools import chain
 
 from loguru import logger
 
-from .config import Config
+from .config import Config, next_run_time
 from .cpr import CprAccount, CprClient, CprError, CprRound
 from .detection import DetectionResult, Detector, Sample
 from .events import EventType, RoundSummary, build_event
@@ -15,8 +15,12 @@ from .runner import InvalidSample, ProbeError, run_probe
 from .storage import prepare_database, record_check
 
 
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 def now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return utc_now().isoformat(timespec="seconds")
 
 
 async def codex_version(config: Config) -> str | None:
@@ -89,7 +93,7 @@ async def finish_check(
     attempts: list[dict], score: DetectionResult | None, error: str | None, account: CprAccount | None,
 ) -> EventType:
     batch = record_check(config, detector, version, started_at, now(), attempts, score, error, account)
-    event = build_event(config.model, batch)
+    event = build_event(config.model, batch, timezone=config.timezone)
     subject = f"{config.model} · {account.display_email}" if account else config.model
     if error:
         logger.error("#{} {} · {}", batch.id, subject, error)
@@ -157,7 +161,10 @@ async def inspect_cpr_accounts(
 
 
 async def check(config: Config, detector: Detector) -> int:
-    summary = RoundSummary(config.model)
+    summary = RoundSummary(
+        config.model, timezone=config.timezone,
+        target_group_name=config.cpr.target_group_name if config.cpr else None,
+    )
     version = await codex_version(config)
     if config.cpr is None:
         summary.planned = 1
@@ -179,15 +186,12 @@ async def monitor(config: Config, *, once: bool) -> int:
     config.workdir.mkdir(parents=True, exist_ok=True)
     prepare_database(config.database)
     detector = Detector()
-    loop = asyncio.get_running_loop()
-    deadline = loop.time()
+    if once:
+        return await check(config, detector)
     while True:
-        result = await check(config, detector)
-        if once:
-            return result
-        deadline += config.interval_seconds
-        current = loop.time()
-        if deadline < current:
-            missed = int((current - deadline) // config.interval_seconds) + 1
-            deadline += missed * config.interval_seconds
-        await asyncio.sleep(max(0, deadline - current))
+        scheduled = next_run_time(config.cron, config.timezone, utc_now())
+        logger.info("下次巡检 {} ({})", scheduled.isoformat(timespec="seconds"), config.timezone.key)
+        # Recheck wall time after sleep so clock adjustments are reflected promptly.
+        while (remaining := scheduled.timestamp() - utc_now().timestamp()) > 0:
+            await asyncio.sleep(min(remaining, 60))
+        await check(config, detector)

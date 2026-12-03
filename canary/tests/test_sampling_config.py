@@ -1,11 +1,12 @@
 import tempfile
 import unittest
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from canary.config import ConfigError, load_config
 
 
-class SamplingConfigTest(unittest.TestCase):
+class ConfigTest(unittest.TestCase):
     def setUp(self):
         scratch = Path(__file__).resolve().parents[2] / "tmp"
         scratch.mkdir(exist_ok=True)
@@ -16,6 +17,35 @@ class SamplingConfigTest(unittest.TestCase):
     def load(self, settings=""):
         self.path.write_text('codex_home = "."\nmodel = "test"\neffort = "high"\n' + settings)
         return load_config(self.path)
+
+    def test_schedule_defaults_to_every_six_hours_in_utc(self):
+        config = self.load()
+        self.assertEqual(config.cron, "0 */6 * * *")
+        self.assertEqual(config.timezone, ZoneInfo("UTC"))
+
+    def test_configured_schedule_and_timezone(self):
+        for schedule in ("15 9 * * MON-FRI", "0 0 29 2 *", "0 0 31 2 SUN"):
+            with self.subTest(schedule=schedule):
+                config = self.load(f'cron = "{schedule}"\ntimezone = "Asia/Singapore"\n')
+                self.assertEqual(config.cron, schedule)
+                self.assertEqual(config.timezone, ZoneInfo("Asia/Singapore"))
+
+    def test_cron_requires_a_five_field_expression_with_a_future_occurrence(self):
+        for value in (
+            "60", '""', '"@daily"', '"0 0 * * * *"', '"0 0 * * * 0 2030"',
+            '"60 0 * * *"', '"0 0 31 2 *"',
+        ):
+            with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "cron"):
+                self.load(f"cron = {value}\n")
+
+    def test_timezone_requires_an_iana_name(self):
+        for value in ("8", '"+08:00"', '"Asia/Unknown"', '"/etc/localtime"'):
+            with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "timezone"):
+                self.load(f"timezone = {value}\n")
+
+    def test_interval_seconds_is_an_unknown_field(self):
+        with self.assertRaisesRegex(ConfigError, "unknown configuration fields: 'interval_seconds'"):
+            self.load("interval_seconds = 60\n")
 
     def test_sampling_settings_default_to_three_samples_without_early_stop(self):
         config = self.load()

@@ -1,13 +1,17 @@
 import tomllib
 from dataclasses import MISSING, dataclass, field, fields
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from croniter import CroniterBadDateError, croniter
 
 from .events import EventType
 
 
 class ConfigError(ValueError):
-    """A Canary configuration could not be loaded."""
+    """Canary could not use its configuration."""
 
 
 _DEFAULT_EVENTS = frozenset((EventType.DRIFT_CONFIRMED, EventType.CHECK_FAILED))
@@ -122,7 +126,8 @@ class Config:
     model: str
     effort: str
     profile: str | None = None
-    interval_seconds: int = 21_600
+    cron: str = "0 */6 * * *"
+    timezone: ZoneInfo = ZoneInfo("UTC")
     timeout_seconds: int = 300
     max_samples: int = 3
     early_stop_probability: float | None = None
@@ -131,6 +136,19 @@ class Config:
     notifications: tuple[BarkConfig | FeishuConfig, ...] = ()
     cpr: CprConfig | None = None
     log_file: Path | None = None
+
+
+def next_run_time(schedule: str, timezone: ZoneInfo, after: datetime) -> datetime:
+    """Return the next occurrence in the configured zone after an aware datetime."""
+    cron_error = "'cron' must be a valid five-field cron expression"
+    if len(schedule.split()) != 5:
+        raise ConfigError(cron_error)
+    try:
+        return croniter(schedule, after.astimezone(timezone)).get_next(datetime)
+    except CroniterBadDateError as error:
+        raise ConfigError("'cron' must have a future occurrence") from error
+    except ValueError as error:
+        raise ConfigError(cron_error) from error
 
 
 def load_config(path: Path) -> Config:
@@ -175,6 +193,20 @@ def load_config(path: Path) -> Config:
             f"{path}: 'codex_home' must point to an existing directory: {codex_home}"
         )
 
+    schedule = string("cron", Config.cron)
+    timezone = Config.timezone
+    if "timezone" in values:
+        timezone_name = string("timezone")
+        try:
+            timezone = ZoneInfo(timezone_name)
+        except (ValueError, ZoneInfoNotFoundError) as error:
+            raise ConfigError(f"{path}: 'timezone' must be an IANA time zone name") from error
+
+    try:
+        next_run_time(schedule, timezone, datetime.now(timezone))
+    except ConfigError as error:
+        raise ConfigError(f"{path}: {error}") from error
+
     probability = values.get("early_stop_probability")
     if probability is not None and (
         type(probability) not in (int, float) or not 0 <= probability <= 1
@@ -199,7 +231,8 @@ def load_config(path: Path) -> Config:
         model=string("model"),
         effort=string("effort"),
         profile=string("profile") if "profile" in values else None,
-        interval_seconds=positive_integer("interval_seconds", Config.interval_seconds),
+        cron=schedule,
+        timezone=timezone,
         timeout_seconds=positive_integer("timeout_seconds", Config.timeout_seconds),
         max_samples=positive_integer("max_samples", Config.max_samples),
         early_stop_probability=float(probability) if probability is not None else None,
