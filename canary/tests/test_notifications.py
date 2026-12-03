@@ -4,43 +4,37 @@ from canary.events import BatchResult, EventType, build_event, format_message
 from canary.notifiers import DeliveryError, verify_receipt
 
 
-def scored(row_id, outcome, accepted, *, reason=None):
+def scored(row_id, outcome, prediction, *, in_bank=True, threshold_confirmed=False):
     return BatchResult(id=row_id, score={
         "outcome": outcome,
-        "accepted_model": accepted,
-        "expected_model_in_bank": reason != "expected_model_not_in_bank",
-        "prediction": accepted or "candidate",
+        "expected_model_in_bank": in_bank,
+        "prediction": prediction,
         "probability": 0.75,
-        "reason": reason,
+        "sample_count": 3,
+        "threshold_confirmed": threshold_confirmed,
+        "reason": None if in_bank else "expected_model_not_in_bank",
     }, error=None)
 
 
 class EventTest(unittest.TestCase):
-    def test_round_has_one_final_outcome(self):
+    def test_message_uses_one_check_result(self):
         match = scored(11, "match", "expected")
         mismatch = scored(12, "mismatch", "candidate")
-        abstention = scored(14, "abstain", None, reason="below_absolute_probability_floor")
+        confirmed = scored(13, "mismatch", "candidate", threshold_confirmed=True)
+        unlisted = scored(14, "abstain", "candidate", in_bank=False)
         failure = BatchResult(15, None, "Codex timed out")
-        for first, repeat, kind in [
-            (match, None, EventType.MATCHED),
-            (mismatch, match, EventType.MATCHED),
-            (mismatch, scored(13, "mismatch", "candidate"), EventType.DRIFT_CONFIRMED),
-            (mismatch, scored(13, "mismatch", "other"), EventType.INCONCLUSIVE),
-            (abstention, mismatch, EventType.INCONCLUSIVE),
-            (mismatch, abstention, EventType.INCONCLUSIVE),
-            (scored(16, "abstain", "candidate", reason="expected_model_not_in_bank"), None, EventType.INCONCLUSIVE),
-            (failure, None, EventType.CHECK_FAILED),
-            (mismatch, failure, EventType.CHECK_FAILED),
+        for batch, kind, detail in [
+            (match, EventType.MATCHED, "3 份样本 · 第一候选 expected (75.0%)"),
+            (mismatch, EventType.DRIFT_CONFIRMED, "3 份样本 · 第一候选 candidate (75.0%)"),
+            (confirmed, EventType.DRIFT_CONFIRMED, "3 份样本 · 第一候选 candidate (75.0%) · 超过提前结束阈值"),
+            (unlisted, EventType.INCONCLUSIVE, "3 份样本 · 第一候选 candidate (75.0%) · 预期型号尚未收录"),
+            (failure, EventType.CHECK_FAILED, "Codex timed out"),
         ]:
-            with self.subTest(first=first, repeat=repeat):
-                event = build_event("expected", first, repeat)
+            with self.subTest(batch=batch):
+                event = build_event("expected", batch)
                 self.assertEqual(event.kind, kind)
                 _, body = format_message(event)
-                self.assertIn(f"首测 #{first.id}", body)
-                if repeat:
-                    self.assertIn(f"复测 #{repeat.id}", body)
-                if kind == EventType.CHECK_FAILED:
-                    self.assertIn("Codex timed out", body)
+                self.assertEqual(body.splitlines()[2:], [f"检查 #{batch.id} · {detail}"])
 
 
 class ReceiptTest(unittest.TestCase):

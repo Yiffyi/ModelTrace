@@ -87,10 +87,7 @@ async def notify(channels: tuple[BarkConfig | FeishuConfig, ...], event: CheckEv
         except Exception as exc:
             # HTTP client exceptions may embed URLs, including the bot token.
             detail = str(exc) if isinstance(exc, DeliveryError) else type(exc).__name__
-            records = f"#{event.first_id}"
-            if event.repeat_id is not None:
-                records += f", #{event.repeat_id}"
-            logger.warning("通知投递失败 · {}[{}] · {} · {} · {}", name, index, event.kind, records, detail)
+            logger.warning("通知投递失败 · {}[{}] · {} · #{} · {}", name, index, event.kind, event.batch.id, detail)
 
     await asyncio.gather(*(
         deliver(index, channel) for index, channel in enumerate(channels, start=1) if event.kind in channel.events

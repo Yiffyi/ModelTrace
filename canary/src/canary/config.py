@@ -82,6 +82,8 @@ class Config:
     profile: str | None = None
     interval_seconds: int = 21_600
     timeout_seconds: int = 300
+    max_samples: int = 3
+    early_stop_probability: float | None = None
     database: Path = Path("canary.sqlite3")
     workdir: Path = Path("probe-workdir")
     notifications: tuple[BarkConfig | FeishuConfig, ...] = ()
@@ -129,6 +131,12 @@ def load_config(path: Path) -> Config:
             f"{path}: 'codex_home' must point to an existing directory: {codex_home}"
         )
 
+    probability = values.get("early_stop_probability")
+    if probability is not None and (
+        type(probability) not in (int, float) or not 0 <= probability <= 1
+    ):
+        raise ConfigError(f"{path}: 'early_stop_probability' must be a number between 0 and 1 inclusive")
+
     channels = values.get("notifications", [])
     if not isinstance(channels, list):
         raise ConfigError(f"{path}: expected an array of [[notifications]] tables")
@@ -145,6 +153,8 @@ def load_config(path: Path) -> Config:
         profile=string("profile") if "profile" in values else None,
         interval_seconds=positive_integer("interval_seconds", Config.interval_seconds),
         timeout_seconds=positive_integer("timeout_seconds", Config.timeout_seconds),
+        max_samples=positive_integer("max_samples", Config.max_samples),
+        early_stop_probability=float(probability) if probability is not None else None,
         database=location("database", Config.database),
         workdir=location("workdir", Config.workdir),
         notifications=tuple(notifications),

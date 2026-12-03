@@ -9,7 +9,7 @@ from importlib import import_module
 from pathlib import Path
 from threading import Lock
 from types import ModuleType
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 CHALLENGE_COUNT = 3
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -36,10 +36,14 @@ class SampleValidation(TypedDict):
 class DetectionResult(TypedDict):
     outcome: Literal["match", "mismatch", "abstain"]
     reason: str | None
+    threshold_confirmed: NotRequired[bool]
+    max_samples: NotRequired[int]
+    early_stop_probability: NotRequired[float | None]
+    sample_count: int
     expected_model: str
     expected_model_in_bank: bool
     expected_probability: float | None
-    accepted_model: str | None
+    accepted_model: str
     prediction: str
     probability: float
     in_library_probability: float
@@ -86,6 +90,7 @@ class Detector:
         self._model_ids = {model["id"].casefold(): model["id"] for model in self._bank["models"]}
 
     def generate_challenges(self, count: int = CHALLENGE_COUNT) -> list[Challenge]:
+        """Generate up to 35 challenges with distinct answer lengths per call."""
         return self._fingerprint.generate_challenges(count)
 
     def validate_sample(self, text: str, expected_count: int) -> SampleValidation:
@@ -101,8 +106,8 @@ class Detector:
         }
 
     def score(self, expected_model: str, samples: Sequence[Sample]) -> DetectionResult:
-        if len(samples) != CHALLENGE_COUNT:
-            raise ValueError(f"Joint scoring requires {CHALLENGE_COUNT} samples")
+        if not samples:
+            raise ValueError("Scoring requires at least one sample")
         for index, sample in enumerate(samples, start=1):
             validation = self.validate_sample(sample["text"], sample["expected_count"])
             if not validation["accepted"]:
@@ -114,7 +119,7 @@ class Detector:
         expected_model = expected_model.strip()
         bank_model = self._model_ids.get(expected_model.casefold())
         result = self._fingerprint.analyze_global_outputs(list(samples), self._bank)
-        accepted_model = result["accepted_model"]
+        prediction = result["prediction"]
         expected_probability = next(
             (item["probability"] for item in result["results"] if item["model"] == bank_model),
             None,
@@ -125,20 +130,18 @@ class Detector:
         if bank_model is None:
             outcome = "abstain"
             reason = "expected_model_not_in_bank"
-        elif accepted_model is None:
-            outcome = "abstain"
-            reason = result["reject_reason"]
         else:
-            outcome = "match" if accepted_model == bank_model else "mismatch"
+            outcome = "match" if prediction == bank_model else "mismatch"
 
         return {
             "outcome": outcome,
             "reason": reason,
+            "sample_count": result["used_outputs"],
             "expected_model": bank_model or expected_model,
             "expected_model_in_bank": bank_model is not None,
             "expected_probability": expected_probability,
-            "accepted_model": accepted_model,
-            "prediction": result["prediction"],
+            "accepted_model": prediction,
+            "prediction": prediction,
             "probability": result["probability"],
             "in_library_probability": result["in_library_probability"],
             "unknown_probability": result["unknown_probability"],

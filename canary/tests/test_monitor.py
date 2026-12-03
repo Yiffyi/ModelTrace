@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hmac
 import json
@@ -10,13 +11,19 @@ import tempfile
 import time
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from itertools import islice
 from pathlib import Path
 from sys import executable
 from threading import Thread
+from unittest.mock import patch
 
 from canary.config import ConfigError, load_config
+from canary.detection import Detector
 from canary.events import EventType
+from canary.monitor import check, prepare_database, score_samples
+from canary.runner import ProbeError
 
 
 class MonitorTest(unittest.TestCase):
@@ -41,6 +48,47 @@ class MonitorTest(unittest.TestCase):
             stream.write("interval_second = 5\n")
         with self.assertRaisesRegex(ConfigError, "interval_second"):
             load_config(self.config)
+
+    def test_cumulative_threshold_confirms_mismatch_without_further_sampling(self):
+        detector = Detector()
+        reference = Path(__file__).resolve().parents[2] / "data/gpt_reference.jsonl"
+        with reference.open() as stream:
+            rows = (json.loads(line) for line in stream)
+            samples = [
+                {"text": row["text"], "expected_count": row["requested_count"]}
+                for row in islice((row for row in rows if row["source"] == "gpt-6.2-sol" and row["strict_valid"]), 4)
+            ]
+        model = "gpt-6.2-astra"
+        config = replace(load_config(self.config), model=model, max_samples=4)
+        threshold = detector.score(model, samples[:1])["probability"]
+
+        # Replay recorded samples at the acquisition boundary; scoring, storage,
+        # event classification and the check exit code use the normal entry point.
+        consumed = 0
+        async def replay(*_):
+            nonlocal consumed
+            for sample in samples:
+                consumed += 1
+                yield sample
+
+        config.workdir.mkdir()
+        prepare_database(config.database)
+        with patch("canary.monitor.valid_samples", new=replay):
+            for cutoff, count in ((threshold, 2), (None, 4)):
+                consumed = 0
+                self.assertEqual(asyncio.run(check(replace(config, early_stop_probability=cutoff), detector)), 1)
+                self.assertEqual(consumed, count)
+        with closing(sqlite3.connect(config.database)) as db:
+            early, capped = db.execute("SELECT outcome, score FROM checks ORDER BY id").fetchall()
+        for (outcome, stored), count in ((early, 2), (capped, 4)):
+            score = json.loads(stored)
+            self.assertEqual(outcome, "mismatch")
+            self.assertEqual(score["sample_count"], count)
+            self.assertEqual(score["threshold_confirmed"], count == 2)
+            self.assertAlmostEqual(score["probability"], detector.score(model, samples[:count])["probability"])
+
+        with self.assertRaisesRegex(ProbeError, "Only 4 of 5"):
+            asyncio.run(score_samples(replace(config, max_samples=5), detector, replay()))
 
     def test_notification_config_defaults_and_invalid_subscription(self):
         self.assertEqual(load_config(self.config).notifications, ())

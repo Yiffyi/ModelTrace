@@ -2,15 +2,17 @@ import asyncio
 import json
 import os
 import sqlite3
+from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import closing
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
 
 from loguru import logger
 
 from .config import Config
-from .detection import CHALLENGE_COUNT, Detector, Sample
-from .events import BatchResult, EventType, build_event, format_message
+from .detection import DetectionResult, Detector, Sample
+from .events import BatchResult, EventType, build_event
 from .notifiers import notify
 from .runner import InvalidSample, ProbeError, run_probe
 
@@ -25,7 +27,6 @@ def prepare_database(path: Path) -> None:
         db.execute("""
             CREATE TABLE IF NOT EXISTS checks (
                 id INTEGER PRIMARY KEY,
-                repeat_of INTEGER REFERENCES checks(id),
                 started_at TEXT NOT NULL,
                 finished_at TEXT NOT NULL,
                 model TEXT NOT NULL,
@@ -70,37 +71,51 @@ async def codex_version(config: Config) -> str | None:
             await process.wait()
 
 
-async def sample_batch(
-    config: Config, detector: Detector, version: str | None, repeat_of: int | None = None
-) -> BatchResult:
+async def valid_samples(config: Config, detector: Detector, attempts: list[dict]) -> AsyncIterator[Sample]:
+    budget = 2 * config.max_samples
+    # Draw small packets to vary the prompts without preparing the entire budget.
+    packets = (detector.generate_challenges(min(3, budget - start)) for start in range(0, budget, 3))
+    for challenge in chain.from_iterable(packets):
+        attempt = {"id": challenge["id"], "expected_count": challenge["expected_count"]}
+        attempts.append(attempt)
+        try:
+            text = await run_probe(
+                challenge["prompt"], codex_home=config.codex_home, cwd=config.workdir,
+                model=config.model, effort=config.effort, profile=config.profile,
+                timeout_seconds=config.timeout_seconds,
+            )
+        except InvalidSample as exc:
+            attempt.update(accepted=False, error=str(exc))
+            continue
+        validation = detector.validate_sample(text, challenge["expected_count"])
+        attempt.update(validation)
+        if validation["accepted"]:
+            yield {"text": text, "expected_count": challenge["expected_count"]}
+
+
+async def score_samples(config: Config, detector: Detector, source: AsyncIterable[Sample]) -> DetectionResult:
+    samples: list[Sample] = []
+    async for sample in source:
+        samples.append(sample)
+        score = detector.score(config.model, samples)
+        threshold = config.early_stop_probability
+        crossed = threshold is not None and score["probability"] > threshold
+        logger.info("累计 {}/{} 份有效样本 · 第一候选 {} ({:.2%})",
+                    len(samples), config.max_samples, score["prediction"], score["probability"])
+        if crossed or len(samples) == config.max_samples:
+            score.update(threshold_confirmed=crossed, early_stop_probability=threshold, max_samples=config.max_samples)
+            return score
+    raise ProbeError(f"Only {len(samples)} of {config.max_samples} required samples were usable")
+
+
+async def sample_batch(config: Config, detector: Detector, version: str | None) -> BatchResult:
     started_at = now()
     attempts = []
-    samples: list[Sample] = []
     score = None
     error = None
     try:
-        logger.info("开始采样 {} / {}{}", config.model, config.effort, f" · 复测 #{repeat_of}" if repeat_of else "")
-        for challenge in detector.generate_challenges(CHALLENGE_COUNT * 2):
-            attempt = {"id": challenge["id"], "expected_count": challenge["expected_count"]}
-            attempts.append(attempt)
-            try:
-                text = await run_probe(
-                    challenge["prompt"], codex_home=config.codex_home, cwd=config.workdir,
-                    model=config.model, effort=config.effort, profile=config.profile,
-                    timeout_seconds=config.timeout_seconds,
-                )
-            except InvalidSample as exc:
-                attempt.update(accepted=False, error=str(exc))
-                continue
-            validation = detector.validate_sample(text, challenge["expected_count"])
-            attempt.update(validation)
-            if validation["accepted"]:
-                samples.append({"text": text, "expected_count": challenge["expected_count"]})
-            if len(samples) == CHALLENGE_COUNT:
-                break
-        if len(samples) != CHALLENGE_COUNT:
-            raise ProbeError(f"Only {len(samples)} of {CHALLENGE_COUNT} required samples were usable")
-        score = detector.score(config.model, samples)
+        logger.info("开始采样 {} / {}", config.model, config.effort)
+        score = await score_samples(config, detector, valid_samples(config, detector, attempts))
     except ProbeError as exc:
         error = str(exc)
 
@@ -108,11 +123,11 @@ async def sample_batch(
     with closing(sqlite3.connect(config.database)) as db, db:
         row = db.execute("""
             INSERT INTO checks (
-                repeat_of, started_at, finished_at, model, effort, profile, codex_home, workdir,
+                started_at, finished_at, model, effort, profile, codex_home, workdir,
                 codex_version, bank_sha256, detector_sha256, outcome, attempts, score, error
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            repeat_of, started_at, now(), config.model, config.effort, config.profile,
+            started_at, now(), config.model, config.effort, config.profile,
             str(config.codex_home), str(config.workdir), version, detector.bank_sha256, detector.detector_sha256, outcome,
             json.dumps(attempts), json.dumps(score, allow_nan=False) if score else None, error,
         ))
@@ -130,15 +145,8 @@ async def sample_batch(
 
 async def check(config: Config, detector: Detector) -> int:
     version = await codex_version(config)
-    first = await sample_batch(config, detector, version)
-    repeat = None
-    if first.score and first.score["outcome"] != "match" and first.score["expected_model_in_bank"]:
-        logger.info("重新采样以复核 #{}", first.id)
-        repeat = await sample_batch(config, detector, version, repeat_of=first.id)
-    event = build_event(config.model, first, repeat)
-    if repeat or event.kind == EventType.INCONCLUSIVE:
-        title, body = format_message(event)
-        logger.log("INFO" if event.kind == EventType.MATCHED else "WARNING", "{}\n{}", title, body)
+    batch = await sample_batch(config, detector, version)
+    event = build_event(config.model, batch)
     await notify(config.notifications, event)
     if event.kind == EventType.CHECK_FAILED:
         return 2

@@ -8,6 +8,11 @@ effort = "high"
 interval_seconds = 21600
 timeout_seconds = 300
 
+# Maximum samples per check. With no early-stop threshold, sample to this limit.
+max_samples = 3
+# Stop early when the leading candidate's cumulative probability exceeds this threshold.
+# early_stop_probability = 0.99
+
 database = "canary.sqlite3"
 workdir = "probe-workdir"
 

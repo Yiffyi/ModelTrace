@@ -7,25 +7,28 @@ from canary.detection import Detector, Sample
 
 
 class DetectionTest(unittest.TestCase):
+    reference = Path(__file__).resolve().parents[2] / "data" / "gpt_reference.jsonl"
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.detector = Detector()
-        reference = Path(__file__).resolve().parents[2] / "data" / "gpt_reference.jsonl"
-        with reference.open(encoding="utf-8") as file:
+        with cls.reference.open(encoding="utf-8") as file:
             rows = (json.loads(line) for line in file)
             usable = (row for row in rows if row["source"] == "gpt-6.2-sol" and row["strict_valid"])
             cls.samples: list[Sample] = [
                 {"text": row["text"], "expected_count": row["requested_count"]}
-                for row in islice(usable, 3)
+                for row in islice(usable, 5)
             ]
 
     def test_challenge_packet_and_length_cutoff(self) -> None:
-        challenges = self.detector.generate_challenges()
-        self.assertEqual(len(challenges), 3)
-        self.assertEqual(len({challenge["id"] for challenge in challenges}), 3)
-        self.assertEqual(len({challenge["expected_count"] for challenge in challenges}), 3)
-        for challenge in challenges:
-            self.assertIn(str(challenge["expected_count"]), challenge["prompt"])
+        for count in (1, 2, 3, 5, 35):
+            with self.subTest(count=count):
+                challenges = self.detector.generate_challenges(count)
+                self.assertEqual(len(challenges), count)
+                self.assertEqual(len({challenge["id"] for challenge in challenges}), count)
+                self.assertEqual(len({challenge["expected_count"] for challenge in challenges}), count)
+                for challenge in challenges:
+                    self.assertIn(str(challenge["expected_count"]), challenge["prompt"])
 
         self.assertEqual(
             self.detector.validate_sample("1 " * 170, 310),
@@ -33,13 +36,23 @@ class DetectionTest(unittest.TestCase):
         )
         self.assertTrue(self.detector.validate_sample("1 " * 171, 310)["accepted"])
 
-    def test_scoring_requires_three_valid_samples(self) -> None:
-        with self.assertRaisesRegex(ValueError, "requires 3 samples"):
-            self.detector.score("gpt-6.2-sol", self.samples[:2])
+    def test_scoring_requires_at_least_one_sample_and_validates_every_sample(self) -> None:
+        with self.assertRaisesRegex(ValueError, "requires at least one sample"):
+            self.detector.score("gpt-6.2-sol", [])
 
         short_answer: Sample = {"text": "42", "expected_count": 325}
-        with self.assertRaisesRegex(ValueError, "Sample 3"):
-            self.detector.score("gpt-6.2-sol", [*self.samples[:2], short_answer])
+        with self.assertRaisesRegex(ValueError, "Sample 5"):
+            self.detector.score("gpt-6.2-sol", [*self.samples[:4], short_answer])
+
+    def test_joint_score_uses_all_valid_samples(self) -> None:
+        previous_probability = 0.0
+        for count in range(1, 6):
+            with self.subTest(count=count):
+                result = self.detector.score("gpt-6.2-sol", self.samples[:count])
+                self.assertEqual(result["sample_count"], count)
+                self.assertEqual(result["outcome"], "match")
+                self.assertNotAlmostEqual(result["probability"], previous_probability)
+                previous_probability = result["probability"]
 
     def test_joint_score_compares_accepted_model_against_expectation(self) -> None:
         for expected, outcome in [
@@ -48,15 +61,35 @@ class DetectionTest(unittest.TestCase):
             ("unlisted-model", "abstain"),
         ]:
             with self.subTest(expected=expected):
-                result = self.detector.score(expected, self.samples)
+                result = self.detector.score(expected, self.samples[:3])
                 self.assertEqual(result["outcome"], outcome)
                 self.assertEqual(result["accepted_model"], "gpt-6.2-sol")
                 self.assertEqual(result["expected_model_in_bank"], expected != "unlisted-model")
                 json.dumps(result, allow_nan=False)
 
-    def test_joint_score_preserves_v6_rejection(self) -> None:
+    def test_joint_score_records_outside_library_rejection(self) -> None:
         degenerate: Sample = {"text": "42 " * 325, "expected_count": 325}
         result = self.detector.score("gpt-6.2-sol", [degenerate] * 3)
-        self.assertEqual(result["outcome"], "abstain")
-        self.assertIsNone(result["accepted_model"])
+        self.assertGreater(result["unknown_probability"], result["probability"])
+        self.assertEqual(result["outcome"], "mismatch")
+        self.assertEqual(result["accepted_model"], result["prediction"])
         self.assertEqual(result["reject_reason"], "outside_library_or_incompatible")
+
+    def test_joint_score_compares_top_candidate_when_v6_rejects(self) -> None:
+        with self.reference.open(encoding="utf-8") as file:
+            rows = (json.loads(line) for line in file)
+            row = next(row for row in rows if row["row_id"] == "gpt-6-astra__query-01")
+        samples: list[Sample] = [{"text": row["text"], "expected_count": row["requested_count"]}]
+
+        for expected, outcome, reason in [
+            ("gpt-6-astra", "match", None),
+            ("gpt-6.2-sol", "mismatch", None),
+            ("unlisted-model", "abstain", "expected_model_not_in_bank"),
+        ]:
+            with self.subTest(expected=expected):
+                result = self.detector.score(expected, samples)
+                self.assertEqual(result["outcome"], outcome)
+                self.assertEqual(result["accepted_model"], "gpt-6-astra")
+                self.assertEqual(result["prediction"], result["accepted_model"])
+                self.assertEqual(result["reason"], reason)
+                self.assertEqual(result["reject_reason"], "insufficient_margin_over_rival")
