@@ -1,5 +1,6 @@
 import unittest
 
+from canary.cpr import CprAccount
 from canary.events import BatchResult, EventType, build_event, format_message
 from canary.notifiers import DeliveryError, verify_receipt
 
@@ -22,7 +23,7 @@ class EventTest(unittest.TestCase):
         mismatch = scored(12, "mismatch", "candidate")
         confirmed = scored(13, "mismatch", "candidate", threshold_confirmed=True)
         unlisted = scored(14, "abstain", "candidate", in_bank=False)
-        failure = BatchResult(15, None, "Codex timed out")
+        failure = BatchResult(15, None, "Codex timed out", CprAccount("acct-15", "Backup"))
         for batch, kind, detail in [
             (match, EventType.MATCHED, "3 份样本 · 第一候选 expected (75.0%)"),
             (mismatch, EventType.DRIFT_CONFIRMED, "3 份样本 · 第一候选 candidate (75.0%)"),
@@ -34,7 +35,10 @@ class EventTest(unittest.TestCase):
                 event = build_event("expected", batch)
                 self.assertEqual(event.kind, kind)
                 _, body = format_message(event)
-                self.assertEqual(body.splitlines()[2:], [f"检查 #{batch.id} · {detail}"])
+                lines = [f"检查 #{batch.id} · {detail}"]
+                if kind == EventType.CHECK_FAILED:
+                    lines.insert(0, "CPR 账号 Backup (acct-15)")
+                self.assertEqual(body.splitlines()[2:], lines)
 
 
 class ReceiptTest(unittest.TestCase):

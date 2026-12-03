@@ -1,0 +1,81 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from canary.config import ConfigError, load_config
+from canary.cpr import CprError, resolve_name
+
+
+CPR_SETTINGS = """[cpr]
+base_url = "https://cpr.example/gateway/"
+admin_api_key = "admin-test-key"
+probe_group_name = "Canary Probe"
+target_group_name = "Target Accounts"
+probe_key_name = "巡检客户端"
+"""
+
+
+class CprNameLookupTest(unittest.TestCase):
+    def test_name_must_match_exactly_one_record(self):
+        records = [
+            {"name": "Probe backup", "id": "backup"},
+            {"name": "probe", "id": "lowercase"},
+            {"name": "Probe", "id": "current"},
+        ]
+        self.assertEqual(resolve_name(records, "Probe", "分组")["id"], "current")
+        with self.assertRaisesRegex(CprError, "找不到"):
+            resolve_name(records, "Pro", "分组")
+        records.append({"name": "Probe", "id": "second"})
+        with self.assertRaisesRegex(CprError, "同名"):
+            resolve_name(records, "Probe", "分组")
+
+
+class CprConfigTest(unittest.TestCase):
+    def setUp(self):
+        scratch = Path(__file__).resolve().parents[2] / "tmp"
+        scratch.mkdir(exist_ok=True)
+        directory = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "canary.toml"
+
+    def load(self, settings=""):
+        self.path.write_text('codex_home = "."\nmodel = "test"\neffort = "high"\n' + settings)
+        return load_config(self.path)
+
+    def test_cpr_is_optional_and_loads_all_fields(self):
+        self.assertIsNone(self.load().cpr)
+        cpr = self.load(CPR_SETTINGS).cpr
+        self.assertEqual(cpr.base_url, "https://cpr.example/gateway")
+        self.assertEqual(cpr.admin_api_key, "admin-test-key")
+        self.assertEqual(cpr.probe_group_name, "Canary Probe")
+        self.assertEqual(cpr.target_group_name, "Target Accounts")
+        self.assertEqual(cpr.probe_key_name, "巡检客户端")
+        self.assertEqual(cpr.provider_name, "canary_cpr")
+        self.assertNotIn(cpr.admin_api_key, repr(cpr))
+
+    def test_cpr_provider_name_preserves_toml_value(self):
+        provider_name = 'Canary-CPR 中文.example="probe"'
+        cpr = self.load(CPR_SETTINGS + f"provider_name = '{provider_name}'\n").cpr
+        self.assertEqual(cpr.provider_name, provider_name)
+
+    def test_invalid_cpr_reports_field_without_secrets(self):
+        for settings, field in (
+            ('cpr = "invalid"\n', "cpr"),
+            (CPR_SETTINGS.replace("probe_key_name", "probe_key_id"), "missing required fields: probe_key_name"),
+            (CPR_SETTINGS.replace('"admin-test-key"', '"密钥"'), "admin_api_key"),
+            (CPR_SETTINGS.replace('"admin-test-key"', '"admin key"'), "admin_api_key"),
+            (CPR_SETTINGS.replace('"Canary Probe"', "1"), "probe_group_name"),
+            (CPR_SETTINGS.replace('"Target Accounts"', '" "'), "target_group_name"),
+            (CPR_SETTINGS.replace('"巡检客户端"', '""'), "probe_key_name"),
+            (CPR_SETTINGS.replace('"Target Accounts"', '"Canary Probe"'), "must be different"),
+            (CPR_SETTINGS.replace("/gateway/", "/gateway/v1/"), "base_url"),
+            (CPR_SETTINGS.replace("/gateway/", "/gateway/?key=admin-test-key"), "base_url"),
+            (CPR_SETTINGS + 'provider_name = " "\n', "provider_name"),
+            (CPR_SETTINGS + 'provider_name = "probe\\nclient"\n', "provider_name"),
+            (CPR_SETTINGS + 'probe_api_key = "probe-test-key"\n', "unknown field"),
+        ):
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(ConfigError, field) as error:
+                    self.load(settings)
+                self.assertNotIn("admin-test-key", str(error.exception))
+                self.assertNotIn("probe-test-key", str(error.exception))

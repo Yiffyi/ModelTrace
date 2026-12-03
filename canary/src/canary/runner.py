@@ -6,7 +6,10 @@ import signal
 from contextlib import suppress
 from pathlib import Path
 
+from .cpr import CprRound
 
+
+_CPR_PROBE_ENV = "CANARY_CPR_PROBE_API_KEY"
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _CREDENTIAL = re.compile(
     r"""(?ix)
@@ -37,6 +40,7 @@ async def run_probe(
     effort: str,
     profile: str | None,
     timeout_seconds: int,
+    cpr: CprRound | None = None,
 ) -> str:
     command = [
         "codex", "exec", "--ephemeral", "--json", "--skip-git-repo-check",
@@ -47,6 +51,7 @@ async def run_probe(
         "--disable", "multi_agent", "--disable", "multi_agent_v2",
         "--disable", "apps", "--disable", "hooks",
     ]
+    secrets = (cpr.probe_api_key, cpr.config.admin_api_key) if cpr is not None else ()
     try:
         prompt_bytes = prompt.encode("utf-8")
     except UnicodeError as exc:
@@ -54,6 +59,7 @@ async def run_probe(
     use_process_group = os.name == "posix"
     try:
         home = codex_home.resolve()
+        env = {**os.environ, "CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(home)}
         if profile is not None:
             if not re.fullmatch(r"[A-Za-z0-9_-]+", profile):
                 raise ProbeError("Codex profile names use letters, numbers, hyphens or underscores")
@@ -61,11 +67,28 @@ async def run_probe(
             if not profile_file.is_file():
                 raise ProbeError(f"Codex profile file {profile_file.name} was not found in CODEX_HOME")
             command.append(f"--profile={profile}")
+        if cpr is not None:
+            base_url = f"{cpr.config.base_url}/v1"
+            provider_name = json.dumps(cpr.config.provider_name, ensure_ascii=False)
+            provider = (
+                f'{{ name = {provider_name}, '
+                f'base_url = {json.dumps(base_url, ensure_ascii=False)}, '
+                f'model_catalog_url = {json.dumps(base_url + "/models", ensure_ascii=False)}, '
+                f'env_key = "{_CPR_PROBE_ENV}", wire_api = "responses", '
+                'requires_openai_auth = false, supports_websockets = false }'
+            )
+            # Keep dots in the name literal by putting the key inside a TOML table.
+            command.extend([
+                "--config", f"model_provider={provider_name}",
+                "--config", f"model_providers={{ {provider_name} = {provider} }}",
+                "--enable", "api_key_model_discovery",
+            ])
+            env[_CPR_PROBE_ENV] = cpr.probe_api_key
         process = await asyncio.create_subprocess_exec(
             *command,
             "-",
             cwd=cwd,
-            env={**os.environ, "CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(home)},
+            env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -74,7 +97,7 @@ async def run_probe(
     except OSError as exc:
         raise ProbeError(f"Could not start Codex ({exc.strerror})") from exc
     except ValueError as exc:
-        raise _diagnostic("Could not start Codex", str(exc)) from exc
+        raise _diagnostic("Could not start Codex", str(exc), secrets) from None
 
     communicate = asyncio.create_task(process.communicate(prompt_bytes))
     try:
@@ -91,12 +114,15 @@ async def run_probe(
             raise ProbeError(f"Codex timed out after {timeout_seconds}s") from exc
         raise
 
-    return _final_message(stdout, stderr, process.returncode)
+    return _final_message(stdout, stderr, process.returncode, secrets=secrets)
 
 
-def _diagnostic(summary: str, detail: str | None) -> ProbeError:
+def _diagnostic(summary: str, detail: str | None, secrets: tuple[str, ...] = ()) -> ProbeError:
     if detail:
         detail = _ANSI_ESCAPE.sub("", detail)
+        for secret in secrets:
+            if secret:
+                detail = detail.replace(secret, "[redacted]")
         detail = _CREDENTIAL.sub("[redacted]", detail)
         detail = "".join(char for char in detail if char.isprintable() or char.isspace())
         detail = " ".join(detail.split())
@@ -110,7 +136,9 @@ def _event_message(event: object) -> str | None:
     return message if isinstance(message, str) else None
 
 
-def _final_message(stdout: bytes, stderr: bytes, returncode: int | None) -> str:
+def _final_message(
+    stdout: bytes, stderr: bytes, returncode: int | None, *, secrets: tuple[str, ...] = (),
+) -> str:
     thread_started = turn_started = turn_completed = False
     final_message = None
     reported_error = None
@@ -141,7 +169,7 @@ def _final_message(stdout: bytes, stderr: bytes, returncode: int | None) -> str:
                 turn_completed = True
             case "turn.failed":
                 detail = _event_message(event.get("error")) or reported_error
-                raise _diagnostic("Codex turn failed", detail)
+                raise _diagnostic("Codex turn failed", detail, secrets)
             case "error":
                 reported_error = _event_message(event) or reported_error or ""
             case "item.started" | "item.updated" | "item.completed":
@@ -166,9 +194,9 @@ def _final_message(stdout: bytes, stderr: bytes, returncode: int | None) -> str:
     if returncode != 0:
         lines = stderr.decode("utf-8", errors="replace").splitlines()
         detail = reported_error or " ".join([line for line in lines if line.strip()][-2:])
-        raise _diagnostic(f"Codex exited with status {returncode}", detail)
+        raise _diagnostic(f"Codex exited with status {returncode}", detail, secrets)
     if not turn_completed:
-        raise _diagnostic("Codex did not complete the probe turn", reported_error)
+        raise _diagnostic("Codex did not complete the probe turn", reported_error, secrets)
     if final_message is None or not final_message.strip():
-        raise _diagnostic("Codex did not return a final message", reported_error)
+        raise _diagnostic("Codex did not return a final message", reported_error, secrets)
     return final_message

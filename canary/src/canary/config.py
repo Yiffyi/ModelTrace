@@ -1,5 +1,5 @@
 import tomllib
-from dataclasses import dataclass, field, fields
+from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -11,6 +11,26 @@ class ConfigError(ValueError):
 
 
 _DEFAULT_EVENTS = frozenset((EventType.DRIFT_CONFIRMED, EventType.CHECK_FAILED))
+
+
+def _config_text(value: object, key: str) -> str:
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise ConfigError(f"{key} must be a non-empty string without control characters")
+    return value
+
+
+def _http_url(item: str, key: str, *, allow_query: bool = False) -> str:
+    try:
+        parts = urlsplit(item)
+        if (
+            parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None
+            or parts.fragment or (not allow_query and parts.query) or any(char.isspace() for char in item)
+        ):
+            raise ValueError
+        _ = parts.port  # Validate the optional port.
+    except ValueError:
+        raise ConfigError(f"{key} must be a valid HTTP(S) URL") from None
+    return item
 
 
 @dataclass(frozen=True)
@@ -25,6 +45,16 @@ class FeishuConfig:
     webhook: str = field(repr=False)
     secret: str | None = field(default=None, repr=False)
     events: frozenset[EventType] = _DEFAULT_EVENTS
+
+
+@dataclass(frozen=True)
+class CprConfig:
+    base_url: str
+    admin_api_key: str = field(repr=False)
+    probe_group_name: str
+    target_group_name: str
+    probe_key_name: str
+    provider_name: str = "canary_cpr"
 
 
 def _notification_config(value: object) -> BarkConfig | FeishuConfig:
@@ -50,28 +80,40 @@ def _notification_config(value: object) -> BarkConfig | FeishuConfig:
         events = frozenset(EventType(item) for item in raw_events)
 
     def text(key: str, default: str | None = None) -> str:
-        item = value.get(key, default)
-        if not isinstance(item, str) or not item.strip() or not item.isprintable():
-            raise ConfigError(f"{key} must be a non-empty string without control characters")
-        return item
+        return _config_text(value.get(key, default), key)
 
     def url(key: str, default: str | None = None) -> str:
-        item = text(key, default)
-        try:
-            parts = urlsplit(item)
-            if (
-                parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None
-                or parts.fragment or (key == "server" and parts.query) or any(char.isspace() for char in item)
-            ):
-                raise ValueError
-            _ = parts.port  # Validate the optional port.
-        except ValueError:
-            raise ConfigError(f"{key} must be a valid HTTP(S) URL") from None
-        return item
+        return _http_url(text(key, default), key, allow_query=key == "webhook")
 
     if kind == "bark":
         return BarkConfig(text("device_key"), url("server", BarkConfig.server), events)
     return FeishuConfig(url("webhook"), text("secret") if "secret" in value else None, events)
+
+
+def _cpr_config(value: object) -> CprConfig:
+    if not isinstance(value, dict):
+        raise ConfigError("expected a [cpr] table")
+    config_fields = fields(CprConfig)
+    allowed = {item.name for item in config_fields}
+    required = {
+        item.name for item in config_fields
+        if item.default is MISSING and item.default_factory is MISSING
+    }
+    if required - value.keys():
+        raise ConfigError(f"missing required fields: {', '.join(sorted(required - value.keys()))}")
+    if value.keys() - allowed:
+        raise ConfigError(f"unknown field (allowed: {', '.join(sorted(allowed))})")
+    values = {key: _config_text(value[key], key) for key in value}
+    admin_api_key = values["admin_api_key"]
+    if not admin_api_key.isascii() or any(char.isspace() for char in admin_api_key):
+        raise ConfigError("admin_api_key must contain only ASCII characters without whitespace")
+    if values["probe_group_name"] == values["target_group_name"]:
+        raise ConfigError("probe_group_name and target_group_name must be different")
+    parts = urlsplit(_http_url(values["base_url"], "base_url"))
+    if parts.path.rstrip("/").endswith("/v1"):
+        raise ConfigError("base_url must point to the CPR root without the /v1 suffix")
+    values["base_url"] = parts.geturl().rstrip("/")
+    return CprConfig(**values)
 
 
 @dataclass(frozen=True)
@@ -87,6 +129,7 @@ class Config:
     database: Path = Path("canary.sqlite3")
     workdir: Path = Path("probe-workdir")
     notifications: tuple[BarkConfig | FeishuConfig, ...] = ()
+    cpr: CprConfig | None = None
 
 
 def load_config(path: Path) -> Config:
@@ -146,6 +189,10 @@ def load_config(path: Path) -> Config:
             notifications.append(_notification_config(channel))
         except ConfigError as error:
             raise ConfigError(f"{path}: notifications #{index}: {error}") from None
+    try:
+        cpr = _cpr_config(values["cpr"]) if "cpr" in values else None
+    except ConfigError as error:
+        raise ConfigError(f"{path}: cpr: {error}") from None
     return Config(
         codex_home=codex_home,
         model=string("model"),
@@ -158,4 +205,5 @@ def load_config(path: Path) -> Config:
         database=location("database", Config.database),
         workdir=location("workdir", Config.workdir),
         notifications=tuple(notifications),
+        cpr=cpr,
     )

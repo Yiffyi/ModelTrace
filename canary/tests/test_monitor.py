@@ -19,11 +19,16 @@ from sys import executable
 from threading import Thread
 from unittest.mock import patch
 
+from typer.testing import CliRunner
+
+from canary.cli import app
 from canary.config import ConfigError, load_config
+from canary.cpr import CprAccount
 from canary.detection import Detector
 from canary.events import EventType
-from canary.monitor import check, prepare_database, score_samples
+from canary.monitor import check, score_samples
 from canary.runner import ProbeError
+from canary.storage import prepare_database, record_check
 
 
 class MonitorTest(unittest.TestCase):
@@ -102,6 +107,24 @@ class MonitorTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "notifications #1: events") as error:
             load_config(self.config)
         self.assertNotIn("private-key", str(error.exception))
+
+    def test_history_displays_cpr_account_alongside_direct_checks(self):
+        config = load_config(self.config)
+        detector = Detector()
+        prepare_database(config.database)
+        stamp = "2026-12-03T00:00:00+00:00"
+        record_check(config, detector, None, stamp, stamp, [], None, "Old result")
+
+        runner = CliRunner()
+        args = ["history", "-c", str(self.config)]
+        account = CprAccount("acct-24", "Backup")
+        record_check(config, detector, None, stamp, stamp, [], None, "New result", account)
+        history = runner.invoke(app, args, env={"COLUMNS": "120"})
+        self.assertEqual(history.exit_code, 0, history.output)
+        self.assertIn("Old result", history.output)
+        self.assertIn("New result", history.output)
+        self.assertIn("Backup", history.output)
+        self.assertIn("acct-24", history.output)
 
     @unittest.skipUnless(shutil.which("codex") and os.name == "posix", "requires the Codex CLI and POSIX signals")
     def test_failed_exec_is_recorded_and_daemon_checks_again(self):

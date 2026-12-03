@@ -16,6 +16,16 @@ max_samples = 3
 database = "canary.sqlite3"
 workdir = "probe-workdir"
 
+# Optional CPR account rotation. Use the service root and the names shown in CPR.
+# The probe group and probe client key are dedicated to this Canary instance.
+# [cpr]
+# base_url = "http://127.0.0.1:8080"
+# admin_api_key = "YOUR_ADMIN_API_KEY"
+# probe_group_name = "Canary Probe"
+# target_group_name = "Target Accounts"
+# probe_key_name = "Canary Client"
+# provider_name = "my-cpr"  # Codex provider name; defaults to "canary_cpr".
+
 # Optional targets. Each [[notifications]] subscribes independently.
 # Omitting events subscribes to drift_confirmed and check_failed.
 # [[notifications]]

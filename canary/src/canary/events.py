@@ -1,8 +1,14 @@
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from .detection import DetectionResult
+
+if TYPE_CHECKING:
+    from .cpr import CprAccount
 
 
 class EventType(StrEnum):
@@ -17,6 +23,7 @@ class BatchResult:
     id: int
     score: DetectionResult | None
     error: str | None
+    account: CprAccount | None = None
 
 
 @dataclass(frozen=True)
@@ -41,7 +48,7 @@ def build_event(expected_model: str, batch: BatchResult) -> CheckEvent:
 
 _TITLES = {
     EventType.DRIFT_CONFIRMED: "Canary 指纹偏移",
-    EventType.CHECK_FAILED: "Canary 采样失败",
+    EventType.CHECK_FAILED: "Canary 巡检失败",
     EventType.INCONCLUSIVE: "Canary 指纹归因待确认",
     EventType.MATCHED: "Canary 指纹匹配",
 }
@@ -50,6 +57,8 @@ _TITLES = {
 def format_message(event: CheckEvent) -> tuple[str, str]:
     lines = [f"预期模型 {event.expected_model}", event.time.strftime("%Y-%m-%d %H:%M:%S UTC")]
     batch = event.batch
+    if batch.account is not None:
+        lines.append(f"CPR 账号 {batch.account.name} ({batch.account.id})")
     score = batch.score
     if score is None:
         detail = batch.error or "采样失败"

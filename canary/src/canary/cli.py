@@ -3,7 +3,6 @@ import json
 import signal
 import sqlite3
 import sys
-from contextlib import closing
 from pathlib import Path
 from typing import Annotated
 
@@ -15,6 +14,7 @@ from rich.text import Text
 
 from .config import ConfigError, load_config
 from .monitor import monitor
+from .storage import read_history
 
 app = typer.Typer(no_args_is_help=True, help="在独立的 Codex 会话中定时检查模型指纹。")
 ConfigFile = Annotated[Path, typer.Option("--config", "-c", help="Canary TOML 配置文件。")]
@@ -66,14 +66,7 @@ def history(
 ) -> None:
     """查看 SQLite 中最近的检测记录。"""
     try:
-        database = load_config(config).database
-        rows = []
-        if database.is_file():
-            with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
-                rows = db.execute("""
-                    SELECT id, started_at, model, effort, outcome, score, error
-                    FROM checks ORDER BY id DESC LIMIT ?
-                """, (limit,)).fetchall()
+        rows = read_history(load_config(config).database, limit)
     except (ConfigError, OSError, sqlite3.Error) as exc:
         logger.error("{}", exc)
         raise typer.Exit(2) from exc
@@ -82,7 +75,10 @@ def history(
         typer.echo("暂无巡检记录。")
         return
     table = Table("ID", "开始 (UTC)", "模型 / 强度", "结果", "候选 / 诊断")
-    for row_id, start, model, effort, outcome, score_json, error in rows:
+    show_accounts = any(row["account_id"] is not None for row in rows)
+    if show_accounts:
+        table.add_column("CPR 账号", overflow="fold")
+    for row_id, start, model, effort, outcome, score_json, error, account_id, account_name in rows:
         score = json.loads(score_json) if score_json else None
         detail = error or ""
         if score:
@@ -93,7 +89,10 @@ def history(
                 detail += " · 阈值确认"
             if score["reason"]:
                 detail += f" · {score['reason']}"
-        table.add_row(str(row_id), start, Text(f"{model} / {effort}"), outcome, Text(detail))
+        cells = [str(row_id), start, Text(f"{model} / {effort}"), outcome, Text(detail)]
+        if show_accounts:
+            cells.append(Text(f"{account_name}\n{account_id}" if account_id is not None else ""))
+        table.add_row(*cells)
     Console().print(table)
 
 

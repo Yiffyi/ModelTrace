@@ -1,48 +1,22 @@
 import asyncio
-import json
 import os
-import sqlite3
 from collections.abc import AsyncIterable, AsyncIterator
-from contextlib import closing
 from datetime import UTC, datetime
 from itertools import chain
-from pathlib import Path
 
 from loguru import logger
 
 from .config import Config
+from .cpr import CprAccount, CprClient, CprError, CprRound
 from .detection import DetectionResult, Detector, Sample
-from .events import BatchResult, EventType, build_event
+from .events import EventType, build_event
 from .notifiers import notify
 from .runner import InvalidSample, ProbeError, run_probe
+from .storage import prepare_database, record_check
 
 
 def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
-
-
-def prepare_database(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path)) as db, db:
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS checks (
-                id INTEGER PRIMARY KEY,
-                started_at TEXT NOT NULL,
-                finished_at TEXT NOT NULL,
-                model TEXT NOT NULL,
-                effort TEXT NOT NULL,
-                profile TEXT,
-                codex_home TEXT NOT NULL,
-                workdir TEXT NOT NULL,
-                codex_version TEXT,
-                bank_sha256 TEXT NOT NULL,
-                detector_sha256 TEXT NOT NULL,
-                outcome TEXT NOT NULL,
-                attempts TEXT NOT NULL,
-                score TEXT,
-                error TEXT
-            )
-        """)
 
 
 async def codex_version(config: Config) -> str | None:
@@ -71,7 +45,9 @@ async def codex_version(config: Config) -> str | None:
             await process.wait()
 
 
-async def valid_samples(config: Config, detector: Detector, attempts: list[dict]) -> AsyncIterator[Sample]:
+async def valid_samples(
+    config: Config, detector: Detector, attempts: list[dict], route: CprRound | None,
+) -> AsyncIterator[Sample]:
     budget = 2 * config.max_samples
     # Draw small packets to vary the prompts without preparing the entire budget.
     packets = (detector.generate_challenges(min(3, budget - start)) for start in range(0, budget, 3))
@@ -82,7 +58,7 @@ async def valid_samples(config: Config, detector: Detector, attempts: list[dict]
             text = await run_probe(
                 challenge["prompt"], codex_home=config.codex_home, cwd=config.workdir,
                 model=config.model, effort=config.effort, profile=config.profile,
-                timeout_seconds=config.timeout_seconds,
+                timeout_seconds=config.timeout_seconds, cpr=route,
             )
         except InvalidSample as exc:
             attempt.update(accepted=False, error=str(exc))
@@ -108,49 +84,75 @@ async def score_samples(config: Config, detector: Detector, source: AsyncIterabl
     raise ProbeError(f"Only {len(samples)} of {config.max_samples} required samples were usable")
 
 
-async def sample_batch(config: Config, detector: Detector, version: str | None) -> BatchResult:
-    started_at = now()
-    attempts = []
-    score = None
-    error = None
-    try:
-        logger.info("开始采样 {} / {}", config.model, config.effort)
-        score = await score_samples(config, detector, valid_samples(config, detector, attempts))
-    except ProbeError as exc:
-        error = str(exc)
-
-    outcome = score["outcome"] if score else "error"
-    with closing(sqlite3.connect(config.database)) as db, db:
-        row = db.execute("""
-            INSERT INTO checks (
-                started_at, finished_at, model, effort, profile, codex_home, workdir,
-                codex_version, bank_sha256, detector_sha256, outcome, attempts, score, error
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            started_at, now(), config.model, config.effort, config.profile,
-            str(config.codex_home), str(config.workdir), version, detector.bank_sha256, detector.detector_sha256, outcome,
-            json.dumps(attempts), json.dumps(score, allow_nan=False) if score else None, error,
-        ))
-        batch_id = row.lastrowid
-
-    if error:
-        logger.error("#{} {} · 采样失败 · {}", batch_id, config.model, error)
-    else:
-        logger.log("INFO" if outcome == "match" else "WARNING",
-                   "#{} {} · {} · 第一候选 {} ({:.1%}) · 库外概率 {:.1%}{}",
-                   batch_id, config.model, outcome, score["prediction"], score["probability"],
-                   score["unknown_probability"], f" · {score['reason']}" if score["reason"] else "")
-    return BatchResult(id=batch_id, score=score, error=error)
-
-
-async def check(config: Config, detector: Detector) -> int:
-    version = await codex_version(config)
-    batch = await sample_batch(config, detector, version)
+async def finish_check(
+    config: Config, detector: Detector, version: str | None, started_at: str,
+    attempts: list[dict], score: DetectionResult | None, error: str | None, account: CprAccount | None,
+) -> int:
+    batch = record_check(config, detector, version, started_at, now(), attempts, score, error, account)
     event = build_event(config.model, batch)
+    subject = f"{config.model} · {account.name} ({account.id})" if account else config.model
+    if error:
+        logger.error("#{} {} · {}", batch.id, subject, error)
+    elif score:
+        logger.log("INFO" if score["outcome"] == "match" else "WARNING",
+                   "#{} {} · {} · 第一候选 {} ({:.1%}) · 库外概率 {:.1%}{}",
+                   batch.id, subject, score["outcome"], score["prediction"], score["probability"],
+                   score["unknown_probability"], f" · {score['reason']}" if score["reason"] else "")
     await notify(config.notifications, event)
     if event.kind == EventType.CHECK_FAILED:
         return 2
     return 0 if event.kind == EventType.MATCHED else 1
+
+
+async def sample_account(
+    config: Config, detector: Detector, version: str | None, *,
+    route: CprRound | None = None, account: CprAccount | None = None,
+) -> int:
+    started_at = now()
+    attempts = []
+    error = None
+    score = None
+    try:
+        logger.info("开始采样 {} / {}", config.model, config.effort)
+        score = await score_samples(config, detector, valid_samples(config, detector, attempts, route))
+    except ProbeError as exc:
+        error = str(exc)
+    return await finish_check(config, detector, version, started_at, attempts, score, error, account)
+
+
+async def check(config: Config, detector: Detector) -> int:
+    version = await codex_version(config)
+    if config.cpr is None:
+        return await sample_account(config, detector, version)
+
+    started_at = now()
+    status = 0
+    async with CprClient(config.cpr) as client:
+        try:
+            route = await client.prepare()
+            accounts = await client.members(route.target_group_id, normal_only=True)
+        except CprError as exc:
+            return await finish_check(config, detector, version, started_at, [], None, str(exc), None)
+        logger.info("本轮 CPR 待测组中有 {} 个正常账号", len(accounts))
+        try:
+            for account in accounts:
+                switching_at = now()
+                logger.info("切换 CPR 账号 {} ({})", account.name, account.id)
+                try:
+                    if not await client.select(account.id, route):
+                        logger.info("跳过 CPR 账号 {} ({})，状态已变更", account.name, account.id)
+                        continue
+                except CprError as exc:
+                    result = await finish_check(config, detector, version, switching_at, [], None, str(exc), account)
+                else:
+                    result = await sample_account(config, detector, version, route=route, account=account)
+                status = max(status, result)
+        finally:
+            try:
+                await client.clear(route.probe_group_id)
+            except CprError as exc:
+                status = await finish_check(config, detector, version, started_at, [], None, str(exc), None)
+    return status
 
 
 async def monitor(config: Config, *, once: bool) -> int:

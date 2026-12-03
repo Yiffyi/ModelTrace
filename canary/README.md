@@ -4,18 +4,39 @@ Canary 用独立的 Codex 登录目录和全新临时会话，定期采集模型
 
 ## 配置
 
-下列命令从仓库根目录执行。需要 uv、Python 3.14 和支持 `codex exec --ephemeral --json` 的 Codex CLI。开发验证使用 Codex CLI 0.172.0。
+下列命令从仓库根目录执行。需要 uv、Python 3.14 和支持 `codex exec --ephemeral --json` 的 Codex CLI。CPR 模式的客户端验证使用 Codex CLI 0.173.0。
 
 ```sh
 uv sync --project canary --locked
 mkdir -p ~/.config/modeltrace-canary ~/.codex-canary
 cp canary/canary.example.toml ~/.config/modeltrace-canary/canary.toml
+# 使用 Codex 登录态巡检时执行。CPR 模式使用下文配置的 probe API 密钥。
 CODEX_HOME="$HOME/.codex-canary" codex login
 ```
 
 编辑复制的 `canary.toml`，将 `model` 和 `effort` 设为要巡检的模型及推理强度。Canary 用 `model` 与库中型号比对。专用 Codex 目录可放置 `config.toml` 来配置 provider。如需选择命名配置，在 Canary TOML 中设置 `profile = "probe"`，对应 `$CODEX_HOME/probe.config.toml`。Canary 将模型和推理强度作为每次执行的显式参数。使用自定义 provider 时，在 daemon 环境中提供该 provider 所需的认证。
 
 `interval_seconds` 控制巡检周期，默认 21600 秒。`timeout_seconds` 控制单次 Codex 调用时限，默认 300 秒。`workdir` 是探针使用的工作目录，建议选择工作项目之外的空目录，以便控制加载的项目指令。`database` 指定 SQLite 历史文件。相对路径都按 Canary 配置文件所在目录解析。完整字段见 [配置样例](canary.example.toml)。
+
+### 通过 codex-proxy-rs 轮询账号
+
+在 CPR 中准备待测组、Canary 专用的 probe 组和 probe 客户端密钥，并取得管理员 API 密钥。把以下表加入同一个 `canary.toml`，三个名称填写 CPR 中对应记录的完整名称，区分大小写。配置文件含管理员凭证，请只给运行 Canary 的用户读取权限。
+
+```toml
+[cpr]
+base_url = "http://127.0.0.1:8080"
+admin_api_key = "YOUR_ADMIN_API_KEY"
+target_group_name = "Target Accounts"
+probe_group_name = "Canary Probe"
+probe_key_name = "Canary Client"
+provider_name = "my-cpr"  # 可选，默认 "canary_cpr"
+```
+
+`base_url` 填 CPR 服务根地址。每轮开始时，Canary 用管理员凭证按名称查询两个组和客户端密钥的当前 ID，并读取该密钥的明文供本轮 Codex 会话使用。名称缺失或重名时，本轮在修改 CPR 之前报错。Canary 按需启用 probe 组和密钥，将密钥限定为 probe 组，再分页读取待测组中状态为 `normal` 的账号。绑定前会再次检查账号状态；若已变为其他状态，就跳过该账号，继续处理下一个。请让一个 Canary 实例独占这组和这把密钥。
+
+`provider_name` 指定 Codex 会话访问 CPR 时使用的自定义 provider。Canary 用这个名称设置 `model_provider` 和对应的 `model_providers` 条目。
+
+账号按顺序检测。切换时先移除 probe 组的残留成员，再将目标账号加入组中，保留账号的其他分组。只有回读到 probe 组恰好包含目标账号一人时，才开始该账号的累计采样。某个账号切换或采样失败会留下错误记录，下一个账号重新切换并核验。最后清理 probe 组；若进程被强制终止，下次切换时也会清理残留。每个账号独立使用 `max_samples` 和提前结束阈值，历史及通知附账号标识。`check` 的退出码取整轮最高值；`run` 在下一周期重新读取账号名单。
 
 ### 采样上限和提前确认
 
@@ -76,10 +97,10 @@ events = ["drift_confirmed", "check_failed"]
 | 订阅事件 | 触发时机 |
 | --- | --- |
 | `drift_confirmed` | 已收录的预期型号与本轮最高概率候选不同。 |
-| `check_failed` | 本轮发生采样错误。 |
+| `check_failed` | 采样失败，或 CPR 配置同步、账号切换及清理失败。 |
 | `inconclusive` | 预期型号尚未收录。 |
 | `matched` | 第一候选匹配预期型号。 |
 
 每个渠道省略 `events` 时默认订阅 `drift_confirmed` 和 `check_failed`。配置中的 webhook 和密钥应保存在本机私有的 TOML 文件中。飞书若启用关键词校验，可将 `Canary` 加入允许的关键词。
 
-`canary check` 和 `canary run` 都在本轮结果写入 SQLite 后推送。每个订阅渠道每轮发送一次，正文附本轮记录 ID。投递失败会记入运行日志，其他渠道继续发送。命令退出码仍表示巡检结果。
+`canary check` 和 `canary run` 都在检测结果写入 SQLite 后推送。每个订阅渠道每条结果发送一次，正文附记录 ID。投递失败会记入运行日志，其他渠道继续发送。命令退出码仍表示巡检结果。
