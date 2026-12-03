@@ -41,3 +41,32 @@ uv run --project canary canary history -c ~/.config/modeltrace-canary/canary.tom
 | `error` | 采样失败或有效样本不足，详见诊断。 |
 
 `check` 退出码为 0 表示首次或复测匹配，1 表示归因仍待确认或持续偏移，2 表示配置、采样或存储错误。`run` 遇到单轮采样错误会记录诊断，在下一周期继续。这里检测的信号是数字输出分布的变化，实际任务能力需要另行评测。
+
+## 通知推送
+
+在 `canary.toml` 末尾为每台 Bark 设备或每个飞书群机器人添加一个 `[[notifications]]`。下例让手机只接收确认偏移，飞书群同时接收采样故障。
+
+```toml
+[[notifications]]
+type = "bark"
+device_key = "你的设备密钥"
+events = ["drift_confirmed"]
+# server = "https://api.day.app"  # 自托管时填自己的服务地址
+
+[[notifications]]
+type = "feishu"
+webhook = "https://open.feishu.cn/open-apis/bot/v2/hook/你的令牌"
+secret = "机器人的签名密钥"  # 启用签名校验时填写，否则省略这行
+events = ["drift_confirmed", "check_failed"]
+```
+
+| 订阅事件 | 触发时机 |
+| --- | --- |
+| `drift_confirmed` | 首测和复测均接受同一个其他型号。 |
+| `check_failed` | 首测或复测发生采样错误。 |
+| `inconclusive` | 复测后仍无法确认归因，或预期型号尚未收录。 |
+| `matched` | 首测或复测匹配预期型号。 |
+
+每个渠道省略 `events` 时默认订阅 `drift_confirmed` 和 `check_failed`。配置中的 webhook 和密钥应保存在本机私有的 TOML 文件中。飞书若启用关键词校验，可将 `Canary` 加入允许的关键词。
+
+`canary check` 和 `canary run` 都在本轮最后一组结果写入 SQLite 后推送。每个订阅渠道每轮发送一次，正文附首测和可用的复测记录 ID。投递失败会记入运行日志，其他渠道继续发送。命令退出码仍表示巡检结果。

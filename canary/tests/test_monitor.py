@@ -1,3 +1,5 @@
+import base64
+import hmac
 import json
 import os
 import shutil
@@ -8,10 +10,13 @@ import tempfile
 import time
 import unittest
 from contextlib import closing
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from sys import executable
+from threading import Thread
 
 from canary.config import ConfigError, load_config
+from canary.events import EventType
 
 
 class MonitorTest(unittest.TestCase):
@@ -22,6 +27,8 @@ class MonitorTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / "home").mkdir()
+        # Fails inside the real CLI before inference.
+        (self.root / "home/invalid-test-profile.config.toml").write_text("approval_policy = 42\n")
         self.config = self.root / "canary.toml"
         self.config.write_text(
             'codex_home = "home"\nmodel = "gpt-6.2-sol"\neffort = "high"\n'
@@ -35,10 +42,21 @@ class MonitorTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "interval_second"):
             load_config(self.config)
 
+    def test_notification_config_defaults_and_invalid_subscription(self):
+        self.assertEqual(load_config(self.config).notifications, ())
+        with self.config.open("a") as stream:
+            stream.write('[[notifications]]\ntype = "bark"\ndevice_key = "private-key"\n')
+        [channel] = load_config(self.config).notifications
+        self.assertEqual(channel.server, "https://api.day.app")
+        self.assertEqual(channel.events, {EventType.DRIFT_CONFIRMED, EventType.CHECK_FAILED})
+        with self.config.open("a") as stream:
+            stream.write('events = ["mismatch"]\n')
+        with self.assertRaisesRegex(ConfigError, "notifications #1: events") as error:
+            load_config(self.config)
+        self.assertNotIn("private-key", str(error.exception))
+
     @unittest.skipUnless(shutil.which("codex") and os.name == "posix", "requires the Codex CLI and POSIX signals")
     def test_failed_exec_is_recorded_and_daemon_checks_again(self):
-        # An invalid local profile fails inside the real CLI before inference.
-        (self.root / "home/invalid-test-profile.config.toml").write_text("approval_policy = 42\n")
         canary = Path(executable).with_name("canary")
         args = [str(canary), "run", "--config", str(self.config)]
         env = {**os.environ, "TMPDIR": str(self.root)}
@@ -71,3 +89,67 @@ class MonitorTest(unittest.TestCase):
             check=True, capture_output=True, text=True,
         )
         self.assertIn("error", history.stdout)
+
+    @unittest.skipUnless(shutil.which("codex"), "requires the Codex CLI")
+    def test_check_posts_one_final_event_to_each_subscribed_channel(self):
+        received = {}
+        database = self.root / "canary.sqlite3"
+
+        class Capture(BaseHTTPRequestHandler):
+            # A local HTTP receiver records outbound requests and their committed
+            # source rows. It deliberately supplies no provider-specific response.
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                with closing(sqlite3.connect(database)) as db:
+                    row = db.execute("SELECT id, outcome FROM checks").fetchone()
+                received.setdefault(self.path, []).append((row, payload))
+                self.send_error(503)
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Capture) as server:
+            base = f"http://127.0.0.1:{server.server_port}"
+            with self.config.open("a") as stream:
+                stream.write(f'''
+[[notifications]]
+type = "bark"
+server = "{base}"
+device_key = "local-device-key"
+[[notifications]]
+type = "feishu"
+webhook = "{base}/subscribed"
+secret = "local-signing-key"
+[[notifications]]
+type = "feishu"
+webhook = "{base}/matched-only"
+events = ["matched"]
+''')
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                check = subprocess.run(
+                    [str(Path(executable).with_name("canary")), "check", "-c", str(self.config)],
+                    cwd=self.root, env={**os.environ, "TMPDIR": str(self.root)},
+                    capture_output=True, text=True, timeout=20,
+                )
+            finally:
+                server.shutdown()
+                worker.join()
+
+        self.assertEqual(check.returncode, 2, check.stderr)
+        self.assertEqual(set(received), {"/push", "/subscribed"})
+        [(first_row, bark)] = received["/push"]
+        [(second_row, feishu)] = received["/subscribed"]
+        self.assertEqual(first_row, (1, "error"))
+        self.assertEqual(second_row, first_row)
+        self.assertEqual(bark["device_key"], "local-device-key")
+        self.assertEqual(feishu["msg_type"], "text")
+        self.assertIn("#1", bark["body"])
+        self.assertIn(bark["title"], feishu["content"]["text"])
+        self.assertIn(bark["body"], feishu["content"]["text"])
+        key = f"{feishu['timestamp']}\nlocal-signing-key".encode()
+        self.assertEqual(feishu["sign"], base64.b64encode(hmac.digest(key, b"", "sha256")).decode())
+        self.assertIn("503", check.stderr)
+        self.assertNotIn("local-device-key", check.stderr)
+        self.assertNotIn("local-signing-key", check.stderr)

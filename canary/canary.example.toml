@@ -10,3 +10,17 @@ timeout_seconds = 300
 
 database = "canary.sqlite3"
 workdir = "probe-workdir"
+
+# Optional targets. Each [[notifications]] subscribes independently.
+# Omitting events subscribes to drift_confirmed and check_failed.
+# [[notifications]]
+# type = "bark"
+# device_key = "YOUR_DEVICE_KEY"
+# server = "https://api.day.app"
+# events = ["drift_confirmed"]
+
+# [[notifications]]
+# type = "feishu"
+# webhook = "https://open.feishu.cn/open-apis/bot/v2/hook/YOUR_TOKEN"
+# secret = "YOUR_SIGNING_SECRET"  # Only for a bot using signature verification.
+# events = ["drift_confirmed", "check_failed"]

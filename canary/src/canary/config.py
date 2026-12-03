@@ -1,10 +1,77 @@
 import tomllib
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from .events import EventType
 
 
 class ConfigError(ValueError):
     """A Canary configuration could not be loaded."""
+
+
+_DEFAULT_EVENTS = frozenset((EventType.DRIFT_CONFIRMED, EventType.CHECK_FAILED))
+
+
+@dataclass(frozen=True)
+class BarkConfig:
+    device_key: str = field(repr=False)
+    server: str = "https://api.day.app"
+    events: frozenset[EventType] = _DEFAULT_EVENTS
+
+
+@dataclass(frozen=True)
+class FeishuConfig:
+    webhook: str = field(repr=False)
+    secret: str | None = field(default=None, repr=False)
+    events: frozenset[EventType] = _DEFAULT_EVENTS
+
+
+def _notification_config(value: object) -> BarkConfig | FeishuConfig:
+    if not isinstance(value, dict):
+        raise ConfigError("expected a [[notifications]] table")
+    kind = value.get("type")
+    if kind == "bark":
+        allowed = {"type", "events", "server", "device_key"}
+    elif kind == "feishu":
+        allowed = {"type", "events", "webhook", "secret"}
+    else:
+        raise ConfigError("type must be bark or feishu")
+    if value.keys() - allowed:
+        raise ConfigError(f"unknown {kind} field (allowed: {', '.join(sorted(allowed))})")
+
+    events = _DEFAULT_EVENTS
+    if "events" in value:
+        raw_events = value["events"]
+        if not isinstance(raw_events, list) or any(
+            not isinstance(item, str) or item not in EventType for item in raw_events
+        ):
+            raise ConfigError(f"events must be a list drawn from {', '.join(EventType)}")
+        events = frozenset(EventType(item) for item in raw_events)
+
+    def text(key: str, default: str | None = None) -> str:
+        item = value.get(key, default)
+        if not isinstance(item, str) or not item.strip() or not item.isprintable():
+            raise ConfigError(f"{key} must be a non-empty string without control characters")
+        return item
+
+    def url(key: str, default: str | None = None) -> str:
+        item = text(key, default)
+        try:
+            parts = urlsplit(item)
+            if (
+                parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None
+                or parts.fragment or (key == "server" and parts.query) or any(char.isspace() for char in item)
+            ):
+                raise ValueError
+            _ = parts.port  # Validate the optional port.
+        except ValueError:
+            raise ConfigError(f"{key} must be a valid HTTP(S) URL") from None
+        return item
+
+    if kind == "bark":
+        return BarkConfig(text("device_key"), url("server", BarkConfig.server), events)
+    return FeishuConfig(url("webhook"), text("secret") if "secret" in value else None, events)
 
 
 @dataclass(frozen=True)
@@ -17,6 +84,7 @@ class Config:
     timeout_seconds: int = 300
     database: Path = Path("canary.sqlite3")
     workdir: Path = Path("probe-workdir")
+    notifications: tuple[BarkConfig | FeishuConfig, ...] = ()
 
 
 def load_config(path: Path) -> Config:
@@ -61,6 +129,15 @@ def load_config(path: Path) -> Config:
             f"{path}: 'codex_home' must point to an existing directory: {codex_home}"
         )
 
+    channels = values.get("notifications", [])
+    if not isinstance(channels, list):
+        raise ConfigError(f"{path}: expected an array of [[notifications]] tables")
+    notifications = []
+    for index, channel in enumerate(channels, start=1):
+        try:
+            notifications.append(_notification_config(channel))
+        except ConfigError as error:
+            raise ConfigError(f"{path}: notifications #{index}: {error}") from None
     return Config(
         codex_home=codex_home,
         model=string("model"),
@@ -70,4 +147,5 @@ def load_config(path: Path) -> Config:
         timeout_seconds=positive_integer("timeout_seconds", Config.timeout_seconds),
         database=location("database", Config.database),
         workdir=location("workdir", Config.workdir),
+        notifications=tuple(notifications),
     )

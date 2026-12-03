@@ -9,7 +9,9 @@ from pathlib import Path
 from loguru import logger
 
 from .config import Config
-from .detection import CHALLENGE_COUNT, DetectionResult, Detector, Sample
+from .detection import CHALLENGE_COUNT, Detector, Sample
+from .events import BatchResult, EventType, build_event, format_message
+from .notifiers import notify
 from .runner import InvalidSample, ProbeError, run_probe
 
 
@@ -70,7 +72,7 @@ async def codex_version(config: Config) -> str | None:
 
 async def sample_batch(
     config: Config, detector: Detector, version: str | None, repeat_of: int | None = None
-) -> tuple[int, DetectionResult | None]:
+) -> BatchResult:
     started_at = now()
     attempts = []
     samples: list[Sample] = []
@@ -123,31 +125,24 @@ async def sample_batch(
                    "#{} {} · {} · 第一候选 {} ({:.1%}) · 库外概率 {:.1%}{}",
                    batch_id, config.model, outcome, score["prediction"], score["probability"],
                    score["unknown_probability"], f" · {score['reason']}" if score["reason"] else "")
-    return batch_id, score
+    return BatchResult(id=batch_id, score=score, error=error)
 
 
 async def check(config: Config, detector: Detector) -> int:
     version = await codex_version(config)
-    batch_id, first = await sample_batch(config, detector, version)
-    if first is None:
+    first = await sample_batch(config, detector, version)
+    repeat = None
+    if first.score and first.score["outcome"] != "match" and first.score["expected_model_in_bank"]:
+        logger.info("重新采样以复核 #{}", first.id)
+        repeat = await sample_batch(config, detector, version, repeat_of=first.id)
+    event = build_event(config.model, first, repeat)
+    if repeat or event.kind == EventType.INCONCLUSIVE:
+        title, body = format_message(event)
+        logger.log("INFO" if event.kind == EventType.MATCHED else "WARNING", "{}\n{}", title, body)
+    await notify(config.notifications, event)
+    if event.kind == EventType.CHECK_FAILED:
         return 2
-    if first["outcome"] == "match":
-        return 0
-    if not first["expected_model_in_bank"]:
-        logger.warning("指纹库尚未收录预期型号 {}", config.model)
-        return 1
-    logger.info("重新采样以复核 #{}", batch_id)
-    _, repeat = await sample_batch(config, detector, version, repeat_of=batch_id)
-    if repeat is None:
-        return 2
-    if repeat["outcome"] == "match":
-        logger.info("#{} 复测匹配预期型号 {}", batch_id, config.model)
-        return 0
-    if first["outcome"] == repeat["outcome"] == "mismatch" and first["accepted_model"] == repeat["accepted_model"]:
-        logger.warning("#{} 指纹偏移：两组均归因到 {}，预期 {}", batch_id, repeat["accepted_model"], config.model)
-    else:
-        logger.warning("#{} 复测后归因仍待确认", batch_id)
-    return 1
+    return 0 if event.kind == EventType.MATCHED else 1
 
 
 async def monitor(config: Config, *, once: bool) -> int:
