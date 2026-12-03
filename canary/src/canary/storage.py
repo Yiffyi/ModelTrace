@@ -22,6 +22,8 @@ def prepare_database(path: Path) -> None:
                 id INTEGER PRIMARY KEY,
                 started_at TEXT NOT NULL,
                 finished_at TEXT NOT NULL,
+                account_id TEXT,
+                account_email TEXT,
                 model TEXT NOT NULL,
                 effort TEXT NOT NULL,
                 profile TEXT,
@@ -34,13 +36,6 @@ def prepare_database(path: Path) -> None:
                 attempts TEXT NOT NULL,
                 score TEXT,
                 error TEXT
-            )
-        """)
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS check_accounts (
-                check_id INTEGER PRIMARY KEY REFERENCES checks(id) ON DELETE CASCADE,
-                account_id TEXT NOT NULL,
-                account_name TEXT NOT NULL
             )
         """)
 
@@ -58,34 +53,30 @@ def record_check(
 ) -> BatchResult:
     outcome = score["outcome"] if score is not None else "error"
     with closing(sqlite3.connect(config.database)) as db, db:
-        db.execute("PRAGMA foreign_keys = ON")
         row = db.execute("""
             INSERT INTO checks (
-                started_at, finished_at, model, effort, profile, codex_home, workdir,
+                started_at, finished_at, account_id, account_email, model, effort, profile, codex_home, workdir,
                 codex_version, bank_sha256, detector_sha256, outcome, attempts, score, error
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            started_at, finished_at, config.model, config.effort, config.profile,
+            started_at, finished_at, account.id if account else None, account.email if account else None,
+            config.model, config.effort, config.profile,
             str(config.codex_home), str(config.workdir), version, detector.bank_sha256,
             detector.detector_sha256, outcome, json.dumps(attempts),
             json.dumps(score, allow_nan=False) if score is not None else None, error,
         ))
         batch_id = row.lastrowid
-        if account is not None:
-            db.execute("""
-                INSERT INTO check_accounts (check_id, account_id, account_name) VALUES (?, ?, ?)
-            """, (batch_id, account.id, account.name))
     return BatchResult(id=batch_id, score=score, error=error, account=account)
 
 
 def read_history(path: Path, limit: int) -> list[sqlite3.Row]:
     if not path.is_file():
         return []
-    prepare_database(path)
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         return db.execute("""
-            SELECT id, started_at, model, effort, outcome, score, error, account_id, account_name
-            FROM checks LEFT JOIN check_accounts ON checks.id = check_accounts.check_id
+            SELECT id, started_at, model, effort, outcome, score, error,
+                account_id IS NOT NULL AS has_account, account_email
+            FROM checks
             ORDER BY id DESC LIMIT ?
         """, (limit,)).fetchall()

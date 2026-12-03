@@ -15,6 +15,8 @@ max_samples = 3
 
 database = "canary.sqlite3"
 workdir = "probe-workdir"
+# Optional: append logs to this file as well as printing them to stderr.
+# log_file = "logs/canary.log"
 
 # Optional CPR account rotation. Use the service root and the names shown in CPR.
 # The probe group and probe client key are dedicated to this Canary instance.
@@ -38,4 +40,4 @@ workdir = "probe-workdir"
 # type = "feishu"
 # webhook = "https://open.feishu.cn/open-apis/bot/v2/hook/YOUR_TOKEN"
 # secret = "YOUR_SIGNING_SECRET"  # Only for a bot using signature verification.
-# events = ["drift_confirmed", "check_failed"]
+# events = ["drift_confirmed", "check_failed", "round_summary"]

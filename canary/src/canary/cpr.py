@@ -8,6 +8,9 @@ import httpx
 from .config import CprConfig
 
 
+MISSING_ACCOUNT_EMAIL = "邮箱未提供"
+
+
 class CprError(RuntimeError):
     """A CPR admin failure suitable for logging."""
 
@@ -15,7 +18,11 @@ class CprError(RuntimeError):
 @dataclass(frozen=True)
 class CprAccount:
     id: str
-    name: str
+    email: str | None
+
+    @property
+    def display_email(self) -> str:
+        return self.email or MISSING_ACCOUNT_EMAIL
 
 
 @dataclass(frozen=True)
@@ -90,13 +97,21 @@ class CprClient:
         try:
             response = await self._http.request(method, f"api/admin/{route}", params=params, json=json)
         except (httpx.HTTPError, httpx.InvalidURL) as error:
-            raise CprError(f"{action} 请求失败（{type(error).__name__}）") from None
-        if not response.is_success:
-            raise CprError(f"{action} 返回 HTTP {response.status_code}")
+            raise CprError(f"{action} 请求失败（{type(error).__name__}: {error}）") from error
         try:
             envelope = response.json()
-        except (ValueError, RecursionError):
-            raise CprError(f"{action} 返回了无效的 JSON") from None
+        except (ValueError, RecursionError) as error:
+            if response.is_success:
+                raise CprError(f"{action} 返回了无效的 JSON（{error}）") from error
+            envelope = None
+        if not response.is_success:
+            detail = response.text.strip()
+            if isinstance(envelope, dict) and envelope.get("message"):
+                detail = str(envelope["message"])
+                if "code" in envelope:
+                    detail = f"{envelope['code']} {detail}"
+            reason = f" · {detail}" if detail else ""
+            raise CprError(f"{action} 返回 HTTP {response.status_code}{reason}")
         if isinstance(envelope, dict) and envelope.get("code") == 200 and isinstance(envelope.get("data"), dict):
             return envelope["data"]
         raise CprError(f"{action} 返回了无效的响应")
@@ -158,10 +173,16 @@ class CprClient:
         accounts = []
         async for item in self._page_items("accounts", **filters):
             account_id = item.get("id")
-            name = item.get("name")
-            if not isinstance(account_id, str) or not isinstance(name, str):
+            email = item.get("email")
+            if (
+                not isinstance(account_id, str)
+                or not account_id
+                or (email is not None and not isinstance(email, str))
+            ):
                 raise CprError("CPR 返回了无效的账号")
-            accounts.append(CprAccount(account_id, name))
+            if email is not None:
+                email = email.strip() or None
+            accounts.append(CprAccount(account_id, email))
         return accounts
 
     async def _account(self, account_id: str) -> dict[str, Any]:
@@ -194,11 +215,11 @@ class CprClient:
             return False
         groups = _group_ids(account)
         if route.target_group_id not in groups:
-            raise CprError(f"CPR 账号 {account_id} 已离开目标组")
+            raise CprError("CPR 账号已离开目标组")
         if probe not in groups:
             await self._set_account_groups(account_id, [*groups, probe])
 
         members = await self.members(probe)
         if [account.id for account in members] != [account_id]:
-            raise CprError(f"CPR 账号 {account_id} 的探针组隔离验证失败")
+            raise CprError("CPR 账号的探针组隔离验证失败")
         return True

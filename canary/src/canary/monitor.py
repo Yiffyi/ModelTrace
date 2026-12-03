@@ -9,7 +9,7 @@ from loguru import logger
 from .config import Config
 from .cpr import CprAccount, CprClient, CprError, CprRound
 from .detection import DetectionResult, Detector, Sample
-from .events import EventType, build_event
+from .events import EventType, RoundSummary, build_event
 from .notifiers import notify
 from .runner import InvalidSample, ProbeError, run_probe
 from .storage import prepare_database, record_check
@@ -87,10 +87,10 @@ async def score_samples(config: Config, detector: Detector, source: AsyncIterabl
 async def finish_check(
     config: Config, detector: Detector, version: str | None, started_at: str,
     attempts: list[dict], score: DetectionResult | None, error: str | None, account: CprAccount | None,
-) -> int:
+) -> EventType:
     batch = record_check(config, detector, version, started_at, now(), attempts, score, error, account)
     event = build_event(config.model, batch)
-    subject = f"{config.model} · {account.name} ({account.id})" if account else config.model
+    subject = f"{config.model} · {account.display_email}" if account else config.model
     if error:
         logger.error("#{} {} · {}", batch.id, subject, error)
     elif score:
@@ -99,15 +99,13 @@ async def finish_check(
                    batch.id, subject, score["outcome"], score["prediction"], score["probability"],
                    score["unknown_probability"], f" · {score['reason']}" if score["reason"] else "")
     await notify(config.notifications, event)
-    if event.kind == EventType.CHECK_FAILED:
-        return 2
-    return 0 if event.kind == EventType.MATCHED else 1
+    return event.kind
 
 
 async def sample_account(
     config: Config, detector: Detector, version: str | None, *,
     route: CprRound | None = None, account: CprAccount | None = None,
-) -> int:
+) -> EventType:
     started_at = now()
     attempts = []
     error = None
@@ -120,39 +118,61 @@ async def sample_account(
     return await finish_check(config, detector, version, started_at, attempts, score, error, account)
 
 
+async def inspect_cpr_accounts(
+    client: CprClient, config: Config, detector: Detector, version: str | None, summary: RoundSummary,
+) -> None:
+    async def round_error(stage: str, exc: CprError) -> None:
+        message = f"{stage} · {exc}"
+        summary.errors.append(message)
+        started_at = summary.started_at.isoformat(timespec="seconds")
+        await finish_check(config, detector, version, started_at, [], None, message, None)
+
+    try:
+        route = await client.prepare()
+        accounts = await client.members(route.target_group_id, normal_only=True)
+    except CprError as exc:
+        await round_error("准备 CPR 巡检", exc)
+        return
+    summary.planned = len(accounts)
+    logger.info("本轮 CPR 待测组中有 {} 个正常账号", len(accounts))
+    try:
+        for account in accounts:
+            switching_at = now()
+            logger.info("切换 CPR 账号 {}", account.display_email)
+            try:
+                if not await client.select(account.id, route):
+                    logger.info("跳过 CPR 账号 {}，状态已变更", account.display_email)
+                    summary.skipped += 1
+                    continue
+            except CprError as exc:
+                result = await finish_check(config, detector, version, switching_at, [], None, str(exc), account)
+            else:
+                result = await sample_account(config, detector, version, route=route, account=account)
+            summary.counts[result] += 1
+    finally:
+        try:
+            await client.clear(route.probe_group_id)
+        except CprError as exc:
+            await round_error("清理 probe 组", exc)
+
+
 async def check(config: Config, detector: Detector) -> int:
+    summary = RoundSummary(config.model)
     version = await codex_version(config)
     if config.cpr is None:
-        return await sample_account(config, detector, version)
-
-    started_at = now()
-    status = 0
-    async with CprClient(config.cpr) as client:
-        try:
-            route = await client.prepare()
-            accounts = await client.members(route.target_group_id, normal_only=True)
-        except CprError as exc:
-            return await finish_check(config, detector, version, started_at, [], None, str(exc), None)
-        logger.info("本轮 CPR 待测组中有 {} 个正常账号", len(accounts))
-        try:
-            for account in accounts:
-                switching_at = now()
-                logger.info("切换 CPR 账号 {} ({})", account.name, account.id)
-                try:
-                    if not await client.select(account.id, route):
-                        logger.info("跳过 CPR 账号 {} ({})，状态已变更", account.name, account.id)
-                        continue
-                except CprError as exc:
-                    result = await finish_check(config, detector, version, switching_at, [], None, str(exc), account)
-                else:
-                    result = await sample_account(config, detector, version, route=route, account=account)
-                status = max(status, result)
-        finally:
-            try:
-                await client.clear(route.probe_group_id)
-            except CprError as exc:
-                status = await finish_check(config, detector, version, started_at, [], None, str(exc), None)
-    return status
+        summary.planned = 1
+        result = await sample_account(config, detector, version)
+        summary.counts[result] += 1
+    else:
+        async with CprClient(config.cpr) as client:
+            await inspect_cpr_accounts(client, config, detector, version, summary)
+    summary.finished_at = datetime.now(UTC)
+    await notify(config.notifications, summary)
+    if summary.errors or summary.counts[EventType.CHECK_FAILED]:
+        return 2
+    if summary.counts[EventType.DRIFT_CONFIRMED] or summary.counts[EventType.INCONCLUSIVE]:
+        return 1
+    return 0
 
 
 async def monitor(config: Config, *, once: bool) -> int:

@@ -36,7 +36,7 @@ provider_name = "my-cpr"  # 可选，默认 "canary_cpr"
 
 `provider_name` 指定 Codex 会话访问 CPR 时使用的自定义 provider。Canary 用这个名称设置 `model_provider` 和对应的 `model_providers` 条目。
 
-账号按顺序检测。切换时先移除 probe 组的残留成员，再将目标账号加入组中，保留账号的其他分组。只有回读到 probe 组恰好包含目标账号一人时，才开始该账号的累计采样。某个账号切换或采样失败会留下错误记录，下一个账号重新切换并核验。最后清理 probe 组；若进程被强制终止，下次切换时也会清理残留。每个账号独立使用 `max_samples` 和提前结束阈值，历史及通知附账号标识。`check` 的退出码取整轮最高值；`run` 在下一周期重新读取账号名单。
+账号按顺序检测。切换时先移除 probe 组的残留成员，再将目标账号加入组中，保留账号的其他分组。只有回读到 probe 组恰好包含目标账号一人时，才开始该账号的累计采样。某个账号切换或采样失败会留下错误记录，下一个账号重新切换并核验。最后清理 probe 组；若进程被强制终止，下次切换时也会清理残留。每个账号独立使用 `max_samples` 和提前结束阈值，日志、历史及通知均以邮箱标识账号。CPR 未提供邮箱时，显示“邮箱未提供”。`check` 的退出码取整轮最高值；`run` 在下一周期重新读取账号名单。
 
 ### 采样上限和提前确认
 
@@ -63,9 +63,11 @@ uv run --project canary canary history -c ~/.config/modeltrace-canary/canary.tom
 
 ## 检测结果
 
-每条挑战使用新的 `codex exec --ephemeral` 会话。遇到有效数字不足或工具事件时，换一条挑战补采。每组最多尝试 `2 × max_samples` 次。用尽尝试次数仍缺少有效样本、Codex 执行失败或超时，均记为采样错误。每轮结束后直接记录结果并发送已订阅的通知。预期型号尚未收录时，记录候选和库外原因，结束本轮。
+每条挑战使用新的 `codex exec --ephemeral` 会话。遇到有效数字不足或工具事件时，换一条挑战补采。每组最多尝试 `2 × max_samples` 次。用尽尝试次数仍缺少有效样本、Codex 执行失败或超时，均记为采样错误。每组采样结束后记录结果，并向订阅该结果事件的渠道推送。预期型号尚未收录时，记录候选和库外原因。
 
-日志写入标准错误。SQLite 中每组记录包含时间、请求的模型与推理强度、profile、Codex 版本、指纹库哈希、挑战生成与评分源码哈希、各次尝试的有效数字数量、评分或错误。评分中保存第一候选、绝对概率、累计有效样本数、采样上限和提前结束阈值。中断时已完成的组保留，未完成的组随临时会话丢弃。
+日志以 Loguru 默认格式写入标准错误，在终端显示颜色。要同时保存纯文本日志，在 `canary.toml` 顶层（各个表之前）设置 `log_file = "logs/canary.log"`。相对路径按配置文件所在目录解析，每次运行向同一文件追加。错误详情按实际内容输出，可能包含 URL 或凭证。
+
+SQLite 的 `checks` 表每行保存一次检测结果。CPR 单账号记录同时保存内部账号 ID 和当时的邮箱。每条记录包含时间、请求的模型与推理强度、profile、Codex 版本、指纹库哈希、挑战生成与评分源码哈希、各次尝试的有效数字数量、评分或错误。评分中保存第一候选、绝对概率、累计有效样本数、采样上限和提前结束阈值。中断时已完成的组保留，未完成的组随临时会话丢弃。
 
 | 结果 | 含义 |
 | --- | --- |
@@ -78,7 +80,7 @@ uv run --project canary canary history -c ~/.config/modeltrace-canary/canary.tom
 
 ## 通知推送
 
-在 `canary.toml` 末尾为每台 Bark 设备或每个飞书群机器人添加一个 `[[notifications]]`。下例让手机只接收确认偏移，飞书群同时接收采样故障。
+在 `canary.toml` 末尾为每台 Bark 设备或每个飞书群机器人添加一个 `[[notifications]]`。下例让手机只接收确认偏移，飞书群接收偏移、故障及每轮总结。
 
 ```toml
 [[notifications]]
@@ -91,7 +93,7 @@ events = ["drift_confirmed"]
 type = "feishu"
 webhook = "https://open.feishu.cn/open-apis/bot/v2/hook/你的令牌"
 secret = "机器人的签名密钥"  # 启用签名校验时填写，否则省略这行
-events = ["drift_confirmed", "check_failed"]
+events = ["drift_confirmed", "check_failed", "round_summary"]
 ```
 
 | 订阅事件 | 触发时机 |
@@ -100,7 +102,8 @@ events = ["drift_confirmed", "check_failed"]
 | `check_failed` | 采样失败，或 CPR 配置同步、账号切换及清理失败。 |
 | `inconclusive` | 预期型号尚未收录。 |
 | `matched` | 第一候选匹配预期型号。 |
+| `round_summary` | 每轮巡检结束后发送一次，汇总匹配、偏移、待确认、失败和跳过的数量。 |
 
 每个渠道省略 `events` 时默认订阅 `drift_confirmed` 和 `check_failed`。配置中的 webhook 和密钥应保存在本机私有的 TOML 文件中。飞书若启用关键词校验，可将 `Canary` 加入允许的关键词。
 
-`canary check` 和 `canary run` 都在检测结果写入 SQLite 后推送。每个订阅渠道每条结果发送一次，正文附记录 ID。投递失败会记入运行日志，其他渠道继续发送。命令退出码仍表示巡检结果。
+`canary check` 和 `canary run` 都在单次检测结果写入 SQLite 后推送对应事件，正文附记录 ID。只想接收汇总时，设置 `events = ["round_summary"]`。直连模式每轮汇总一次检测，CPR 模式在所有账号处理和清理结束后汇总；待测组为空或 CPR 准备失败时也会发送总结。总结单独列出准备和清理错误，每条最多显示 240 个字符；完整错误可在历史记录中查看。投递失败会记入运行日志，其他渠道继续发送。

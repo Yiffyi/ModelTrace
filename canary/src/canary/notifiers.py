@@ -10,28 +10,30 @@ import httpx
 from loguru import logger
 
 from .config import BarkConfig, FeishuConfig
-from .events import CheckEvent, format_message
+from .events import CheckEvent, NotificationEvent, format_message
 
 
 class Notifier(Protocol):
-    async def send(self, event: CheckEvent) -> None: ...
+    async def send(self, event: NotificationEvent) -> None: ...
 
 
 class DeliveryError(Exception):
-    """A diagnostic suitable for logging without webhook URLs or credentials."""
+    """The notification service returned an unsuccessful or invalid response."""
 
 
 def verify_receipt(body: bytes | bytearray, success_code: int) -> None:
     """Check the provider's application-level acknowledgement."""
     try:
         receipt = json.loads(body)
-    except (ValueError, RecursionError):
-        raise DeliveryError("JSON 响应解析失败") from None
+    except (ValueError, RecursionError) as exc:
+        raise DeliveryError(f"JSON 响应解析失败 · {exc}") from exc
     code = receipt.get("code") if isinstance(receipt, dict) else None
     if type(code) is not int:
         raise DeliveryError("响应缺少数值状态码")
     if code != success_code:
-        raise DeliveryError(f"服务返回错误码 {code}")
+        message = receipt.get("msg") or receipt.get("message")
+        detail = f" · {message}" if isinstance(message, str) and message else ""
+        raise DeliveryError(f"服务返回错误码 {code}{detail}")
 
 
 async def _post(url: str, payload: dict, success_code: int) -> None:
@@ -51,7 +53,7 @@ async def _post(url: str, payload: dict, success_code: int) -> None:
 class BarkNotifier:
     config: BarkConfig
 
-    async def send(self, event: CheckEvent) -> None:
+    async def send(self, event: NotificationEvent) -> None:
         title, body = format_message(event)
         await _post(
             self.config.server.rstrip("/") + "/push",
@@ -64,7 +66,7 @@ class BarkNotifier:
 class FeishuNotifier:
     config: FeishuConfig
 
-    async def send(self, event: CheckEvent) -> None:
+    async def send(self, event: NotificationEvent) -> None:
         title, body = format_message(event)
         payload = {"msg_type": "text", "content": {"text": f"{title}\n{body}"}}
         if self.config.secret is not None:
@@ -75,7 +77,7 @@ class FeishuNotifier:
         await _post(self.config.webhook, payload, success_code=0)
 
 
-async def notify(channels: tuple[BarkConfig | FeishuConfig, ...], event: CheckEvent) -> None:
+async def notify(channels: tuple[BarkConfig | FeishuConfig, ...], event: NotificationEvent) -> None:
     async def deliver(index: int, channel: BarkConfig | FeishuConfig) -> None:
         notifier: Notifier
         if isinstance(channel, BarkConfig):
@@ -85,9 +87,9 @@ async def notify(channels: tuple[BarkConfig | FeishuConfig, ...], event: CheckEv
         try:
             await notifier.send(event)
         except Exception as exc:
-            # HTTP client exceptions may embed URLs, including the bot token.
-            detail = str(exc) if isinstance(exc, DeliveryError) else type(exc).__name__
-            logger.warning("通知投递失败 · {}[{}] · {} · #{} · {}", name, index, event.kind, event.batch.id, detail)
+            detail = str(exc) or type(exc).__name__
+            subject = f"{event.kind} · #{event.batch.id}" if isinstance(event, CheckEvent) else event.kind
+            logger.warning("通知投递失败 · {}[{}] · {} · {}", name, index, subject, detail)
 
     await asyncio.gather(*(
         deliver(index, channel) for index, channel in enumerate(channels, start=1) if event.kind in channel.events

@@ -130,6 +130,7 @@ class Config:
     workdir: Path = Path("probe-workdir")
     notifications: tuple[BarkConfig | FeishuConfig, ...] = ()
     cpr: CprConfig | None = None
+    log_file: Path | None = None
 
 
 def load_config(path: Path) -> Config:
@@ -206,4 +207,5 @@ def load_config(path: Path) -> Config:
         workdir=location("workdir", Config.workdir),
         notifications=tuple(notifications),
         cpr=cpr,
+        log_file=location("log_file") if "log_file" in values else None,
     )

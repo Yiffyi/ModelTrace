@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from .detection import DetectionResult
 
@@ -16,6 +17,7 @@ class EventType(StrEnum):
     CHECK_FAILED = "check_failed"
     INCONCLUSIVE = "inconclusive"
     MATCHED = "matched"
+    ROUND_SUMMARY = "round_summary"
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,21 @@ class CheckEvent:
     expected_model: str
     batch: BatchResult
     time: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+@dataclass
+class RoundSummary:
+    kind: ClassVar[EventType] = EventType.ROUND_SUMMARY
+    expected_model: str
+    planned: int | None = None
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    counts: Counter[EventType] = field(default_factory=Counter)
+    skipped: int = 0
+    errors: list[str] = field(default_factory=list)
+    finished_at: datetime | None = None
+
+
+type NotificationEvent = CheckEvent | RoundSummary
 
 
 def build_event(expected_model: str, batch: BatchResult) -> CheckEvent:
@@ -51,14 +68,43 @@ _TITLES = {
     EventType.CHECK_FAILED: "Canary 巡检失败",
     EventType.INCONCLUSIVE: "Canary 指纹归因待确认",
     EventType.MATCHED: "Canary 指纹匹配",
+    EventType.ROUND_SUMMARY: "Canary 巡检总结",
 }
+_OUTCOME_LABELS = {
+    EventType.MATCHED: "匹配",
+    EventType.DRIFT_CONFIRMED: "指纹偏移",
+    EventType.INCONCLUSIVE: "待确认",
+    EventType.CHECK_FAILED: "检查失败",
+}
+_UTC_TIME_FORMAT = "%Y-%m-%d %H:%M:%S UTC"
 
 
-def format_message(event: CheckEvent) -> tuple[str, str]:
-    lines = [f"预期模型 {event.expected_model}", event.time.strftime("%Y-%m-%d %H:%M:%S UTC")]
+def _format_round_summary(event: RoundSummary) -> str:
+    started_at = event.started_at.astimezone(UTC).strftime(_UTC_TIME_FORMAT)
+    planned = "未知" if event.planned is None else event.planned
+    completed = sum(event.counts[kind] for kind in _OUTCOME_LABELS)
+    counts = " · ".join(f"{label} {event.counts[kind]}" for kind, label in _OUTCOME_LABELS.items())
+    lines = [f"预期模型 {event.expected_model}", f"开始 {started_at}"]
+    if event.finished_at is not None:
+        finished_at = event.finished_at.astimezone(UTC).strftime(_UTC_TIME_FORMAT)
+        lines.append(f"结束 {finished_at}")
+    lines.extend((f"待测账号 {planned} · 已检查 {completed} · 跳过 {event.skipped}", counts))
+
+    for error in event.errors:
+        # A CPR error can include an entire HTTP response body.
+        detail = error[:239] + "…" if len(error) > 240 else error
+        lines.append(f"轮级故障 · {detail}")
+    return "\n".join(lines)
+
+
+def format_message(event: NotificationEvent) -> tuple[str, str]:
+    if isinstance(event, RoundSummary):
+        return _TITLES[event.kind], _format_round_summary(event)
+
+    lines = [f"预期模型 {event.expected_model}", event.time.strftime(_UTC_TIME_FORMAT)]
     batch = event.batch
     if batch.account is not None:
-        lines.append(f"CPR 账号 {batch.account.name} ({batch.account.id})")
+        lines.append(f"CPR 账号 {batch.account.display_email}")
     score = batch.score
     if score is None:
         detail = batch.error or "采样失败"

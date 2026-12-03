@@ -11,16 +11,6 @@ from .cpr import CprRound
 
 _CPR_PROBE_ENV = "CANARY_CPR_PROBE_API_KEY"
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-_CREDENTIAL = re.compile(
-    r"""(?ix)
-    https?://[^\s<>"']+
-    | \bsk-[\w-]{8,}
-    | \beyJ[\w-]+\.[\w-]+\.[\w-]+
-    | \bbearer\s+[^\s"',;]+
-    | (?<![\w-])[\w-]*(?:api[_-]?key|token|password|secret|authorization)["']?
-      \s*[:=]\s*(?:bearer\s+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)
-    """
-)
 
 
 class ProbeError(RuntimeError):
@@ -51,7 +41,6 @@ async def run_probe(
         "--disable", "multi_agent", "--disable", "multi_agent_v2",
         "--disable", "apps", "--disable", "hooks",
     ]
-    secrets = (cpr.probe_api_key, cpr.config.admin_api_key) if cpr is not None else ()
     try:
         prompt_bytes = prompt.encode("utf-8")
     except UnicodeError as exc:
@@ -97,7 +86,7 @@ async def run_probe(
     except OSError as exc:
         raise ProbeError(f"Could not start Codex ({exc.strerror})") from exc
     except ValueError as exc:
-        raise _diagnostic("Could not start Codex", str(exc), secrets) from None
+        raise _diagnostic("Could not start Codex", str(exc)) from exc
 
     communicate = asyncio.create_task(process.communicate(prompt_bytes))
     try:
@@ -114,20 +103,14 @@ async def run_probe(
             raise ProbeError(f"Codex timed out after {timeout_seconds}s") from exc
         raise
 
-    return _final_message(stdout, stderr, process.returncode, secrets=secrets)
+    return _final_message(stdout, stderr, process.returncode)
 
 
-def _diagnostic(summary: str, detail: str | None, secrets: tuple[str, ...] = ()) -> ProbeError:
+def _diagnostic(summary: str, detail: str | None) -> ProbeError:
     if detail:
         detail = _ANSI_ESCAPE.sub("", detail)
-        for secret in secrets:
-            if secret:
-                detail = detail.replace(secret, "[redacted]")
-        detail = _CREDENTIAL.sub("[redacted]", detail)
         detail = "".join(char for char in detail if char.isprintable() or char.isspace())
         detail = " ".join(detail.split())
-        if len(detail) > 240:
-            detail = detail[:239] + "…"
     return ProbeError(f"{summary} ({detail})" if detail else summary)
 
 
@@ -136,9 +119,7 @@ def _event_message(event: object) -> str | None:
     return message if isinstance(message, str) else None
 
 
-def _final_message(
-    stdout: bytes, stderr: bytes, returncode: int | None, *, secrets: tuple[str, ...] = (),
-) -> str:
+def _final_message(stdout: bytes, stderr: bytes, returncode: int | None) -> str:
     thread_started = turn_started = turn_completed = False
     final_message = None
     reported_error = None
@@ -169,7 +150,7 @@ def _final_message(
                 turn_completed = True
             case "turn.failed":
                 detail = _event_message(event.get("error")) or reported_error
-                raise _diagnostic("Codex turn failed", detail, secrets)
+                raise _diagnostic("Codex turn failed", detail)
             case "error":
                 reported_error = _event_message(event) or reported_error or ""
             case "item.started" | "item.updated" | "item.completed":
@@ -192,11 +173,10 @@ def _final_message(
                 raise ProbeError(f"Unsupported Codex event on line {line_number}")
 
     if returncode != 0:
-        lines = stderr.decode("utf-8", errors="replace").splitlines()
-        detail = reported_error or " ".join([line for line in lines if line.strip()][-2:])
-        raise _diagnostic(f"Codex exited with status {returncode}", detail, secrets)
+        detail = reported_error or stderr.decode("utf-8", errors="replace")
+        raise _diagnostic(f"Codex exited with status {returncode}", detail)
     if not turn_completed:
-        raise _diagnostic("Codex did not complete the probe turn", reported_error, secrets)
+        raise _diagnostic("Codex did not complete the probe turn", reported_error)
     if final_message is None or not final_message.strip():
-        raise _diagnostic("Codex did not return a final message", reported_error, secrets)
+        raise _diagnostic("Codex did not return a final message", reported_error)
     return final_message
