@@ -34,8 +34,8 @@ class SampleValidation(TypedDict):
 
 
 class DetectionResult(TypedDict):
-    outcome: Literal["match", "mismatch", "abstain"]
-    reason: str | None
+    outcome: Literal["match", "mismatch"]
+    reason: Literal["expected_model_not_in_bank", "insufficient_samples"] | None
     threshold_confirmed: NotRequired[bool]
     max_samples: NotRequired[int]
     early_stop_probability: NotRequired[float | None]
@@ -43,18 +43,18 @@ class DetectionResult(TypedDict):
     expected_model: str
     expected_model_in_bank: bool
     expected_probability: float | None
-    accepted_model: str
-    prediction: str
-    probability: float
-    in_library_probability: float
-    unknown_probability: float
+    accepted_model: str | None
+    prediction: str | None
+    probability: float | None
+    in_library_probability: float | None
+    unknown_probability: float | None
     runner_up_candidate: str | None
-    runner_up_probability: float
-    rival_dominance_ratio: float
-    unknown_dominance_ratio: float
+    runner_up_probability: float | None
+    rival_dominance_ratio: float | None
+    unknown_dominance_ratio: float | None
     reject_reason: str | None
-    operating_point: str
-    thresholds: dict[str, float]
+    operating_point: str | None
+    thresholds: dict[str, float] | None
 
 
 def _import_fingerprint(repo_root: Path) -> ModuleType:
@@ -106,8 +106,6 @@ class Detector:
         }
 
     def score(self, expected_model: str, samples: Sequence[Sample]) -> DetectionResult:
-        if not samples:
-            raise ValueError("Scoring requires at least one sample")
         for index, sample in enumerate(samples, start=1):
             validation = self.validate_sample(sample["text"], sample["expected_count"])
             if not validation["accepted"]:
@@ -118,38 +116,39 @@ class Detector:
 
         expected_model = expected_model.strip()
         bank_model = self._model_ids.get(expected_model.casefold())
-        result = self._fingerprint.analyze_global_outputs(list(samples), self._bank)
-        prediction = result["prediction"]
+        result = self._fingerprint.analyze_global_outputs(list(samples), self._bank) if samples else {}
+        prediction = result.get("prediction")
         expected_probability = next(
-            (item["probability"] for item in result["results"] if item["model"] == bank_model),
+            (item["probability"] for item in result.get("results", ()) if item["model"] == bank_model),
             None,
         )
 
-        outcome: Literal["match", "mismatch", "abstain"]
-        reason = None
-        if bank_model is None:
-            outcome = "abstain"
+        outcome: Literal["match", "mismatch"] = "mismatch"
+        reason: Literal["expected_model_not_in_bank", "insufficient_samples"] | None = None
+        if not samples:
+            reason = "insufficient_samples"
+        elif bank_model is None:
             reason = "expected_model_not_in_bank"
-        else:
-            outcome = "match" if prediction == bank_model else "mismatch"
+        elif prediction == bank_model:
+            outcome = "match"
 
         return {
             "outcome": outcome,
             "reason": reason,
-            "sample_count": result["used_outputs"],
+            "sample_count": result.get("used_outputs", 0),
             "expected_model": bank_model or expected_model,
             "expected_model_in_bank": bank_model is not None,
             "expected_probability": expected_probability,
             "accepted_model": prediction,
             "prediction": prediction,
-            "probability": result["probability"],
-            "in_library_probability": result["in_library_probability"],
-            "unknown_probability": result["unknown_probability"],
-            "runner_up_candidate": result["runner_up_candidate"],
-            "runner_up_probability": result["runner_up_probability"],
-            "rival_dominance_ratio": result["rival_dominance_ratio"],
-            "unknown_dominance_ratio": result["unknown_dominance_ratio"],
-            "reject_reason": result["reject_reason"],
-            "operating_point": result["operating_point"],
-            "thresholds": result["thresholds"],
+            "probability": result.get("probability"),
+            "in_library_probability": result.get("in_library_probability"),
+            "unknown_probability": result.get("unknown_probability"),
+            "runner_up_candidate": result.get("runner_up_candidate"),
+            "runner_up_probability": result.get("runner_up_probability"),
+            "rival_dominance_ratio": result.get("rival_dominance_ratio"),
+            "unknown_dominance_ratio": result.get("unknown_dominance_ratio"),
+            "reject_reason": result.get("reject_reason"),
+            "operating_point": result.get("operating_point"),
+            "thresholds": result.get("thresholds"),
         }

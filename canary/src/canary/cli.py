@@ -100,7 +100,9 @@ def print_history(rows: list[sqlite3.Row]) -> None:
         score = json.loads(score_json) if score_json else None
         detail = error or ""
         if score:
-            detail = f"{score['prediction']} ({score['probability']:.1%})"
+            detail = "无有效样本"
+            if score["prediction"] is not None:
+                detail = f"{score['prediction']} ({score['probability']:.1%})"
             if "sample_count" in score:
                 detail += f" · {score['sample_count']} 份样本"
             if score.get("threshold_confirmed"):

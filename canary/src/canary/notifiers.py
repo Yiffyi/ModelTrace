@@ -54,10 +54,10 @@ class BarkNotifier:
     config: BarkConfig
 
     async def send(self, event: NotificationEvent) -> None:
-        title, body = format_message(event)
+        title, markdown = format_message(event)
         await _post(
             self.config.server.rstrip("/") + "/push",
-            {"device_key": self.config.device_key, "title": title, "body": body, "group": "Canary"},
+            {"device_key": self.config.device_key, "title": title, "markdown": markdown, "group": "Canary"},
             success_code=200,
         )
 
@@ -67,8 +67,15 @@ class FeishuNotifier:
     config: FeishuConfig
 
     async def send(self, event: NotificationEvent) -> None:
-        title, body = format_message(event)
-        payload = {"msg_type": "text", "content": {"text": f"{title}\n{body}"}}
+        title, markdown = format_message(event)
+        payload = {
+            "msg_type": "interactive",
+            "card": {
+                "schema": "2.0",
+                "header": {"title": {"tag": "plain_text", "content": title}},
+                "body": {"elements": [{"tag": "markdown", "content": markdown}]},
+            },
+        }
         if self.config.secret is not None:
             timestamp = str(int(time.time()))
             key = f"{timestamp}\n{self.config.secret}".encode()

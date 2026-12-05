@@ -36,10 +36,17 @@ class DetectionTest(unittest.TestCase):
         )
         self.assertTrue(self.detector.validate_sample("1 " * 171, 310)["accepted"])
 
-    def test_scoring_requires_at_least_one_sample_and_validates_every_sample(self) -> None:
-        with self.assertRaisesRegex(ValueError, "requires at least one sample"):
-            self.detector.score("gpt-6.2-sol", [])
+    def test_empty_sample_set_has_no_candidate_or_probabilities(self) -> None:
+        result = self.detector.score(" GPT-6.2-SOL ", [])
+        self.assertEqual(result["outcome"], "mismatch")
+        self.assertEqual(result["reason"], "insufficient_samples")
+        self.assertEqual(result["sample_count"], 0)
+        self.assertEqual(result["expected_model"], "gpt-6.2-sol")
+        self.assertTrue(result["expected_model_in_bank"])
+        for key in ("prediction", "accepted_model", "probability", "expected_probability", "unknown_probability"):
+            self.assertIsNone(result[key])
 
+    def test_scoring_validates_every_sample(self) -> None:
         short_answer: Sample = {"text": "42", "expected_count": 325}
         with self.assertRaisesRegex(ValueError, "Sample 5"):
             self.detector.score("gpt-6.2-sol", [*self.samples[:4], short_answer])
@@ -58,7 +65,7 @@ class DetectionTest(unittest.TestCase):
         for expected, outcome in [
             (" GPT-6.2-SOL ", "match"),
             ("gpt-6.2-astra", "mismatch"),
-            ("unlisted-model", "abstain"),
+            ("unlisted-model", "mismatch"),
         ]:
             with self.subTest(expected=expected):
                 result = self.detector.score(expected, self.samples[:3])
@@ -84,7 +91,7 @@ class DetectionTest(unittest.TestCase):
         for expected, outcome, reason in [
             ("gpt-6-astra", "match", None),
             ("gpt-6.2-sol", "mismatch", None),
-            ("unlisted-model", "abstain", "expected_model_not_in_bank"),
+            ("unlisted-model", "mismatch", "expected_model_not_in_bank"),
         ]:
             with self.subTest(expected=expected):
                 result = self.detector.score(expected, samples)

@@ -1,5 +1,6 @@
 import asyncio
 import os
+from collections import Counter
 from collections.abc import AsyncIterable, AsyncIterator
 from datetime import UTC, datetime
 from itertools import chain
@@ -9,7 +10,7 @@ from loguru import logger
 from .config import Config, next_run_time
 from .cpr import CprAccount, CprClient, CprError, CprRound
 from .detection import DetectionResult, Detector, Sample
-from .events import EventType, RoundSummary, build_event
+from .events import EventType, RoundFailure, RoundSummary, build_event
 from .notifiers import notify
 from .runner import InvalidSample, ProbeError, run_probe
 from .storage import prepare_database, record_check
@@ -75,17 +76,24 @@ async def valid_samples(
 
 async def score_samples(config: Config, detector: Detector, source: AsyncIterable[Sample]) -> DetectionResult:
     samples: list[Sample] = []
+    score: DetectionResult | None = None
+    threshold = config.early_stop_probability
+    crossed = False
     async for sample in source:
         samples.append(sample)
         score = detector.score(config.model, samples)
-        threshold = config.early_stop_probability
-        crossed = threshold is not None and score["probability"] > threshold
+        probability = score["probability"]
+        crossed = threshold is not None and probability is not None and probability > threshold
         logger.info("累计 {}/{} 份有效样本 · 第一候选 {} ({:.2%})",
-                    len(samples), config.max_samples, score["prediction"], score["probability"])
+                    len(samples), config.max_samples, score["prediction"], probability)
         if crossed or len(samples) == config.max_samples:
-            score.update(threshold_confirmed=crossed, early_stop_probability=threshold, max_samples=config.max_samples)
-            return score
-    raise ProbeError(f"Only {len(samples)} of {config.max_samples} required samples were usable")
+            break
+    else:
+        if score is None:
+            score = detector.score(config.model, samples)
+        score.update(outcome="mismatch", reason="insufficient_samples")
+    score.update(threshold_confirmed=crossed, early_stop_probability=threshold, max_samples=config.max_samples)
+    return score
 
 
 async def finish_check(
@@ -98,10 +106,13 @@ async def finish_check(
     if error:
         logger.error("#{} {} · {}", batch.id, subject, error)
     elif score:
+        detail = "无有效样本"
+        if score["prediction"] is not None:
+            detail = (f"第一候选 {score['prediction']} ({score['probability']:.1%})"
+                      f" · 库外概率 {score['unknown_probability']:.1%}")
         logger.log("INFO" if score["outcome"] == "match" else "WARNING",
-                   "#{} {} · {} · 第一候选 {} ({:.1%}) · 库外概率 {:.1%}{}",
-                   batch.id, subject, score["outcome"], score["prediction"], score["probability"],
-                   score["unknown_probability"], f" · {score['reason']}" if score["reason"] else "")
+                   "#{} {} · {} · {}{}", batch.id, subject, score["outcome"], detail,
+                   f" · {score['reason']}" if score["reason"] else "")
     await notify(config.notifications, event)
     return event.kind
 
@@ -125,18 +136,21 @@ async def sample_account(
 async def inspect_cpr_accounts(
     client: CprClient, config: Config, detector: Detector, version: str | None, summary: RoundSummary,
 ) -> None:
-    async def round_error(stage: str, exc: CprError) -> None:
+    async def round_error(stage: RoundFailure, exc: CprError) -> None:
         message = f"{stage} · {exc}"
+        summary.failure = stage
         summary.errors.append(message)
         started_at = summary.started_at.isoformat(timespec="seconds")
         await finish_check(config, detector, version, started_at, [], None, message, None)
 
     try:
         route = await client.prepare()
-        accounts = await client.members(route.target_group_id, normal_only=True)
+        members = await client.members(route.target_group_id)
     except CprError as exc:
-        await round_error("准备 CPR 巡检", exc)
+        await round_error(RoundFailure.PREPARE, exc)
         return
+    summary.account_statuses = Counter(account.status for account in members)
+    accounts = [account for account in members if account.status == "normal"]
     summary.planned = len(accounts)
     logger.info("本轮 CPR 待测组中有 {} 个正常账号", len(accounts))
     try:
@@ -157,7 +171,7 @@ async def inspect_cpr_accounts(
         try:
             await client.clear(route.probe_group_id)
         except CprError as exc:
-            await round_error("清理 probe 组", exc)
+            await round_error(RoundFailure.CLEANUP, exc)
 
 
 async def check(config: Config, detector: Detector) -> int:
@@ -177,7 +191,7 @@ async def check(config: Config, detector: Detector) -> int:
     await notify(config.notifications, summary)
     if summary.errors or summary.counts[EventType.CHECK_FAILED]:
         return 2
-    if summary.counts[EventType.DRIFT_CONFIRMED] or summary.counts[EventType.INCONCLUSIVE]:
+    if summary.counts[EventType.DRIFT_CONFIRMED]:
         return 1
     return 0
 

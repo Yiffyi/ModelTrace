@@ -5,19 +5,20 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from canary.cpr import CprAccount
-from canary.events import BatchResult, EventType, RoundSummary, build_event, format_message
+from canary.events import BatchResult, EventType, RoundFailure, RoundSummary, build_event, format_message
 from canary.notifiers import DeliveryError, verify_receipt
 
 
-def scored(row_id, outcome, prediction, *, in_bank=True, threshold_confirmed=False):
+def scored(row_id, outcome, prediction, *, in_bank=True, threshold_confirmed=False, sample_count=3, reason=None):
     return BatchResult(id=row_id, score={
         "outcome": outcome,
         "expected_model_in_bank": in_bank,
         "prediction": prediction,
-        "probability": 0.75,
-        "sample_count": 3,
+        "probability": 0.75 if prediction is not None else None,
+        "sample_count": sample_count,
+        "max_samples": 3,
         "threshold_confirmed": threshold_confirmed,
-        "reason": None if in_bank else "expected_model_not_in_bank",
+        "reason": reason,
     }, error=None)
 
 
@@ -26,59 +27,108 @@ class EventTest(unittest.TestCase):
         time = datetime(2026, 12, 3, 20, 17, 3, tzinfo=UTC)
         timezone = ZoneInfo("Asia/Singapore")
         match = scored(11, "match", "expected")
-        mismatch = scored(12, "mismatch", "candidate")
-        confirmed = scored(13, "mismatch", "candidate", threshold_confirmed=True)
+        mismatch = scored(12, "mismatch", "candidate_v2")
+        confirmed = scored(13, "mismatch", "candidate", threshold_confirmed=True, sample_count=2)
         unlisted = replace(
-            scored(14, "abstain", "candidate", in_bank=False),
-            account=CprAccount("acct-14", None),
+            scored(14, "mismatch", "candidate", in_bank=False, reason="expected_model_not_in_bank"),
+            account=CprAccount("acct-14", None, status="normal"),
         )
-        failure = BatchResult(15, None, "Codex timed out", CprAccount("acct-15", "backup@example.com"))
-        for batch, kind, detail, email in [
-            (match, EventType.MATCHED, "3 份样本 · 第一候选 expected (75.0%)", None),
-            (mismatch, EventType.DRIFT_CONFIRMED, "3 份样本 · 第一候选 candidate (75.0%)", None),
-            (confirmed, EventType.DRIFT_CONFIRMED, "3 份样本 · 第一候选 candidate (75.0%) · 超过提前结束阈值", None),
-            (unlisted, EventType.INCONCLUSIVE, "3 份样本 · 第一候选 candidate (75.0%) · 预期型号尚未收录", "邮箱未提供"),
-            (failure, EventType.CHECK_FAILED, "Codex timed out", "backup@example.com"),
+        failure = BatchResult(
+            15, None, "Codex timed out\n<at id=all></at>",
+            CprAccount("acct-15", "backup_user@example.com", status="normal"),
+        )
+        partial = scored(16, "mismatch", "expected", sample_count=1, reason="insufficient_samples")
+        no_samples = scored(17, "mismatch", None, in_bank=False, sample_count=0, reason="insufficient_samples")
+        drift = EventType.DRIFT_CONFIRMED
+        drift_title = "🔴 Canary 指纹漂移"
+        for batch, kind, title, email, details in [
+            (match, EventType.MATCHED, "🟢 Canary 指纹匹配", None, [
+                "- **样本** 3/3", "- **第一候选** expected（75.0%）",
+            ]),
+            (mismatch, drift, drift_title, None, [
+                "- **样本** 3/3", "- **第一候选** candidate&#95;v2（75.0%）", "- **漂移原因** 第一候选与预期模型不同",
+            ]),
+            (confirmed, drift, drift_title, None, [
+                "- **样本** 2/3 · 超过提前结束阈值", "- **第一候选** candidate（75.0%）", "- **漂移原因** 第一候选与预期模型不同",
+            ]),
+            (unlisted, drift, drift_title, "邮箱未提供", [
+                "- **样本** 3/3", "- **第一候选** candidate（75.0%）", "- **漂移原因** 预期型号尚未入库",
+            ]),
+            (failure, EventType.CHECK_FAILED, "🔴 Canary 巡检失败", "backup&#95;user@example.com", [
+                "- **故障详情** Codex timed out &#60;at id=all&#62;&#60;/at&#62;",
+            ]),
+            (partial, drift, drift_title, None, [
+                "- **样本** 1/3", "- **第一候选** expected（75.0%）", "- **漂移原因** 样本不足",
+            ]),
+            (no_samples, drift, drift_title, None, ["- **样本** 0/3", "- **漂移原因** 样本不足"]),
         ]:
             with self.subTest(batch=batch):
                 event = replace(build_event("expected", batch, timezone=timezone), time=time)
                 self.assertEqual(event.kind, kind)
-                _, body = format_message(event)
-                lines = ["预期模型 expected", "2026-12-04 04:17:03+08:00"]
+                actual_title, body = format_message(event)
+                self.assertEqual(actual_title, title)
+                lines = ["- **预期模型** expected"]
                 if email:
-                    lines.append(f"CPR 账号 {email}")
-                lines.append(f"检查 #{batch.id} · {detail}")
+                    lines.append(f"- **CPR 账号** {email}")
+                lines.append(f"- **检查** #{batch.id} · 2026-12-04 04:17:03+08:00")
+                lines.extend(details)
                 self.assertEqual(body.splitlines(), lines)
 
     def test_round_summary_counts_and_errors(self):
         started_at = datetime(2026, 11, 1, 5, 30, tzinfo=UTC)
         summary = RoundSummary(
             "expected", planned=9, started_at=started_at, finished_at=started_at + timedelta(hours=1),
-            counts=Counter({EventType.MATCHED: 2, EventType.DRIFT_CONFIRMED: 1,
-                            EventType.INCONCLUSIVE: 3, EventType.CHECK_FAILED: 2}),
-            skipped=1, errors=["CPR 准备失败 HTTP 503", "CPR 清理失败 " + "详情" * 150],
-            timezone=ZoneInfo("America/New_York"), target_group_name="运营",
+            counts=Counter({EventType.MATCHED: 2, EventType.DRIFT_CONFIRMED: 4, EventType.CHECK_FAILED: 2}),
+            skipped=1,
+            errors=["清理 probe 组 · HTTP 503 " + "详情" * 150],
+            failure=RoundFailure.CLEANUP,
+            timezone=ZoneInfo("America/New_York"),
+            target_group_name="运营 [组]",
+            account_statuses=Counter(normal=9, rate_limited=1, quota_exhausted=2, disabled=1, future_status=2),
         )
         title, body = format_message(summary)
         self.assertEqual(summary.kind, EventType.ROUND_SUMMARY)
-        self.assertEqual(title, "Canary 巡检总结")
-        self.assertEqual(body.splitlines()[:7], [
-            "预期模型 expected", "待测分组 运营", "开始 2026-11-01 01:30:00-04:00", "结束 2026-11-01 01:30:00-05:00",
-            "待测账号 9 · 已检查 8 · 跳过 1", "匹配 2 · 指纹偏移 1 · 待确认 3 · 检查失败 2",
-            "轮级故障 · CPR 准备失败 HTTP 503",
-        ])
-        self.assertTrue(body.splitlines()[7].startswith("轮级故障 · CPR 清理失败"))
+        self.assertEqual(title, "🔴 Canary 巡检总结 · 清理失败")
+        self.assertIn("- **待测分组** 运营 &#91;组&#93;", body)
+        self.assertIn("- **开始** 2026-11-01 01:30:00-04:00\n- **结束** 2026-11-01 01:30:00-05:00", body)
+        self.assertIn(
+            "**CPR 账号状态**\n\n- 分组账号总数 15\n- 正常 9 · 限流 1\n- 额度耗尽 2 · 额度暂停 0\n"
+            "- 已停用 1 · 错误 0\n- future&#95;status 2\n\n**本轮结果**",
+            body,
+        )
+        self.assertIn("- 待测账号 9 · 已检查 8 · 跳过 1\n- 匹配 2/8 · 漂移 4/8 · 故障 2/8", body)
+        self.assertIn("**轮级故障**\n\n- 清理 probe 组 · HTTP 503", body)
         self.assertTrue(body.endswith("…"))
 
     def test_round_summary_distinguishes_empty_and_unknown_counts(self):
-        started_at = datetime(2026, 12, 3, 1, 2, 3, tzinfo=UTC)
-        for planned, label in [(0, "0"), (None, "未知")]:
-            with self.subTest(planned=planned):
-                _, body = format_message(RoundSummary("expected", planned=planned, started_at=started_at))
-                self.assertEqual(body.splitlines(), [
-                    "预期模型 expected", "开始 2026-12-03 01:02:03+00:00",
-                    f"待测账号 {label} · 已检查 0 · 跳过 0", "匹配 0 · 指纹偏移 0 · 待确认 0 · 检查失败 0",
-                ])
+        empty = RoundSummary("expected", planned=0, target_group_name="运营", account_statuses=Counter())
+        title, body = format_message(empty)
+        self.assertEqual(title, "🟡 Canary 巡检总结 · 无可测账号")
+        self.assertIn("- 待测账号 0 · 已检查 0 · 跳过 0", body)
+        self.assertIn("- 分组账号总数 0\n- 正常 0 · 限流 0\n- 额度耗尽 0 · 额度暂停 0\n- 已停用 0 · 错误 0", body)
+
+        unavailable = RoundSummary("expected", target_group_name="运营", failure=RoundFailure.PREPARE)
+        title, body = format_message(unavailable)
+        self.assertEqual(title, "🔴 Canary 巡检总结 · 准备失败")
+        self.assertIn("- 待测账号 未知 · 已检查 0 · 跳过 0", body)
+        self.assertIn("**CPR 账号状态**\n\n未取得", body)
+
+    def test_round_summary_title_counts_only_checked_accounts(self):
+        for matches, drifts, failures, skipped, expected_title in [
+            (12, 0, 0, 0, "🟢 Canary 巡检总结 · 匹配 12/12"),
+            (10, 2, 0, 0, "🔴 Canary 巡检总结 · 匹配 10/12"),
+            (10, 0, 2, 1, "🔴 Canary 巡检总结 · 匹配 10/12"),
+            (10, 0, 0, 2, "🟡 Canary 巡检总结 · 匹配 10/10"),
+            (0, 0, 0, 12, "🟡 Canary 巡检总结 · 无可测账号"),
+        ]:
+            with self.subTest(matches=matches, drifts=drifts, failures=failures, skipped=skipped):
+                summary = RoundSummary(
+                    "expected", planned=matches + drifts + failures + skipped, skipped=skipped,
+                    counts=Counter({EventType.MATCHED: matches, EventType.DRIFT_CONFIRMED: drifts,
+                                    EventType.CHECK_FAILED: failures}),
+                )
+                title, _ = format_message(summary)
+                self.assertEqual(title, expected_title)
 
 
 class ReceiptTest(unittest.TestCase):

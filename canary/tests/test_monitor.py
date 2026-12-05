@@ -30,7 +30,6 @@ from canary.cpr import CprAccount
 from canary.detection import Detector
 from canary.events import EventType
 from canary.monitor import check, finish_check, monitor, score_samples
-from canary.runner import ProbeError
 from canary.storage import prepare_database, record_check
 
 
@@ -82,6 +81,16 @@ class MonitorTest(unittest.TestCase):
     def canary_environment(self):
         return {**os.environ, "TMPDIR": str(self.root), "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
 
+    def feishu_card(self, payload):
+        self.assertEqual(payload["msg_type"], "interactive")
+        card = payload["card"]
+        self.assertEqual(card["schema"], "2.0")
+        title = card["header"]["title"]
+        self.assertEqual(title["tag"], "plain_text")
+        [body] = card["body"]["elements"]
+        self.assertEqual(body["tag"], "markdown")
+        return title["content"], body["content"]
+
     def test_config_resolves_relative_paths_and_rejects_misspelled_settings(self):
         self.assertEqual(load_config(self.config).codex_home, self.root / "home")
         with self.config.open("a") as stream:
@@ -105,9 +114,9 @@ class MonitorTest(unittest.TestCase):
         # Replay recorded samples at the acquisition boundary; scoring, storage,
         # event classification and the check exit code use the normal entry point.
         consumed = 0
-        async def replay(*_):
+        async def replay(*_, count=None):
             nonlocal consumed
-            for sample in samples:
+            for sample in samples[:count]:
                 consumed += 1
                 yield sample
 
@@ -127,8 +136,23 @@ class MonitorTest(unittest.TestCase):
             self.assertEqual(score["threshold_confirmed"], count == 2)
             self.assertAlmostEqual(score["probability"], detector.score(model, samples[:count])["probability"])
 
-        with self.assertRaisesRegex(ProbeError, "Only 4 of 5"):
-            asyncio.run(score_samples(replace(config, max_samples=5), detector, replay()))
+        incomplete = replace(config, model="gpt-6.2-sol", max_samples=5)
+        for count in (0, 4):
+            with self.subTest(count=count):
+                score = asyncio.run(score_samples(incomplete, detector, replay(count=count)))
+                self.assertEqual(score["outcome"], "mismatch")
+                self.assertEqual(score["reason"], "insufficient_samples")
+                self.assertEqual(score["sample_count"], count)
+                self.assertEqual(score["max_samples"], 5)
+                self.assertFalse(score["threshold_confirmed"])
+                if count:
+                    scored = detector.score(incomplete.model, samples[:count])
+                    self.assertEqual(scored["outcome"], "match")
+                    self.assertEqual(score["prediction"], scored["prediction"])
+                    self.assertEqual(score["probability"], scored["probability"])
+                else:
+                    self.assertIsNone(score["prediction"])
+                    self.assertIsNone(score["probability"])
 
     def test_notification_config_defaults_and_invalid_subscription(self):
         self.assertEqual(load_config(self.config).notifications, ())
@@ -138,7 +162,7 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(channel.server, "https://api.day.app")
         self.assertEqual(channel.events, {EventType.DRIFT_CONFIRMED, EventType.CHECK_FAILED})
         with self.config.open("a") as stream:
-            stream.write('events = ["mismatch"]\n')
+            stream.write('events = ["inconclusive"]\n')
         with self.assertRaisesRegex(ConfigError, "notifications #1: events") as error:
             load_config(self.config)
         self.assertNotIn("private-key", str(error.exception))
@@ -149,11 +173,11 @@ class MonitorTest(unittest.TestCase):
         prepare_database(config.database)
         stamp = "2026-12-03T00:00:00+00:00"
         record_check(config, detector, None, stamp, stamp, [], None, "Direct result")
-        record_check(config, detector, None, stamp, stamp, [], None, "Missing email", CprAccount("acct-23", None))
+        record_check(config, detector, None, stamp, stamp, [], None, "Missing email", CprAccount("acct-23", None, "normal"))
 
         runner = CliRunner()
         args = ["history", "-c", str(self.config)]
-        account = CprAccount("acct-24", "backup@example.com")
+        account = CprAccount("acct-24", "backup@example.com", "normal")
         messages = []
         handler = logger.add(messages.append, format="{message}")
         try:
@@ -283,16 +307,18 @@ events = ["round_summary"]
         bark = payloads["/push"]
         feishu = payloads["/subscribed"]
         self.assertEqual(bark["device_key"], "local-device-key")
-        self.assertEqual(feishu["msg_type"], "text")
-        self.assertIn("#1", bark["body"])
-        self.assertIn(bark["title"], feishu["content"]["text"])
-        self.assertIn(bark["body"], feishu["content"]["text"])
+        self.assertEqual(bark["group"], "Canary")
+        title, markdown = self.feishu_card(feishu)
+        self.assertEqual(title, "🔴 Canary 巡检失败")
+        self.assertIn("- **检查** #1 · ", markdown)
+        self.assertEqual(bark["title"], title)
+        self.assertEqual(bark["markdown"], markdown)
         key = f"{feishu['timestamp']}\nlocal-signing-key".encode()
         self.assertEqual(feishu["sign"], base64.b64encode(hmac.digest(key, b"", "sha256")).decode())
-        summary = payloads["/summary-only"]["content"]["text"]
-        self.assertIn("Canary 巡检总结", summary)
+        summary_title, summary = self.feishu_card(payloads["/summary-only"])
+        self.assertEqual(summary_title, "🔴 Canary 巡检总结 · 匹配 0/1")
         self.assertIn("待测账号 1 · 已检查 1 · 跳过 0", summary)
-        self.assertIn("检查失败 1", summary)
+        self.assertIn("故障 1/1", summary)
         self.assertRegex(check.stderr, r"round_summary.*HTTP 503")
         self.assertNotIn("local-device-key", check.stderr)
         self.assertNotIn("local-signing-key", check.stderr)
@@ -332,12 +358,17 @@ events = ["check_failed", "round_summary"]
 
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(len(received), 2)
-        failure, summary = (payload["content"]["text"] for _, _, payload in received)
-        self.assertIn("检查 #1 · 准备 CPR 巡检", failure)
+        (failure_title, failure), (summary_title, summary) = (
+            self.feishu_card(payload) for _, _, payload in received
+        )
+        self.assertEqual(failure_title, "🔴 Canary 巡检失败")
+        self.assertEqual(summary_title, "🔴 Canary 巡检总结 · 准备失败")
+        self.assertIn("- **检查** #1 · ", failure)
+        self.assertIn("- **故障详情** 准备 CPR 巡检", failure)
         self.assertIn("+08:00", failure)
         self.assertIn("+08:00", summary)
-        self.assertIn("待测分组 target", summary)
+        self.assertIn("- **待测分组** target", summary)
         self.assertIn("待测账号 未知 · 已检查 0 · 跳过 0", summary)
-        self.assertIn("检查失败 0", summary)
-        self.assertIn("轮级故障 · 准备 CPR 巡检", summary)
+        self.assertIn("故障 0/0", summary)
+        self.assertIn("**轮级故障**\n\n- 准备 CPR 巡检", summary)
         self.assertEqual(received[-1][1], [(1, "error")])

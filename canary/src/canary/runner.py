@@ -121,6 +121,7 @@ def _event_message(event: object) -> str | None:
 
 def _final_message(stdout: bytes, stderr: bytes, returncode: int | None) -> str:
     thread_started = turn_started = turn_completed = False
+    unsupported_item = False
     final_message = None
     reported_error = None
     for line_number, line in enumerate(stdout.splitlines(), start=1):
@@ -161,10 +162,10 @@ def _final_message(stdout: bytes, stderr: bytes, returncode: int | None) -> str:
                 # Codex also emits configuration warnings as completed error items.
                 if item_type == "error" and event_type == "item.completed":
                     continue
-                if item_type not in ("agent_message", "reasoning"):
-                    raise InvalidSample("Codex emitted a tool or unsupported item during the probe")
                 if not turn_started or turn_completed:
                     raise ProbeError("Codex emitted an item outside the probe turn")
+                if item_type not in ("agent_message", "reasoning"):
+                    unsupported_item = True
                 if item_type == "agent_message" and event_type == "item.completed":
                     final_message = item.get("text")
                     if not isinstance(final_message, str):
@@ -177,6 +178,8 @@ def _final_message(stdout: bytes, stderr: bytes, returncode: int | None) -> str:
         raise _diagnostic(f"Codex exited with status {returncode}", detail)
     if not turn_completed:
         raise _diagnostic("Codex did not complete the probe turn", reported_error)
+    if unsupported_item:
+        raise InvalidSample("Codex emitted a tool or unsupported item during the probe")
     if final_message is None or not final_message.strip():
         raise _diagnostic("Codex did not return a final message", reported_error)
     return final_message

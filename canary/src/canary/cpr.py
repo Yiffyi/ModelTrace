@@ -19,6 +19,7 @@ class CprError(RuntimeError):
 class CprAccount:
     id: str
     email: str | None
+    status: str
 
     @property
     def display_email(self) -> str:
@@ -166,23 +167,23 @@ class CprClient:
             await self._request("POST", "account-groups/enable", json={"id": probe["id"]})
         return CprRound(self.config, probe["id"], target["id"], plaintext)
 
-    async def members(self, group_id: str, *, normal_only: bool = False) -> list[CprAccount]:
-        filters = {"groupId": group_id}
-        if normal_only:
-            filters["status"] = "normal"
+    async def members(self, group_id: str) -> list[CprAccount]:
         accounts = []
-        async for item in self._page_items("accounts", **filters):
+        async for item in self._page_items("accounts", groupId=group_id):
             account_id = item.get("id")
             email = item.get("email")
+            status = item.get("status")
             if (
                 not isinstance(account_id, str)
                 or not account_id
+                or not isinstance(status, str)
+                or not status
                 or (email is not None and not isinstance(email, str))
             ):
                 raise CprError("CPR 返回了无效的账号")
             if email is not None:
                 email = email.strip() or None
-            accounts.append(CprAccount(account_id, email))
+            accounts.append(CprAccount(account_id, email, status))
         return accounts
 
     async def _account(self, account_id: str) -> dict[str, Any]:
