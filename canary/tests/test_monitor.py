@@ -25,11 +25,11 @@ from loguru import logger
 from typer.testing import CliRunner
 
 from canary.cli import app
-from canary.config import ConfigError, load_config
-from canary.cpr import CprAccount
+from canary.config import ConfigError, CprConfig, load_config
+from canary.cpr import CprAccount, CprError, CprRound, transferred_group_ids
 from canary.detection import Detector
-from canary.events import EventType
-from canary.monitor import check, finish_check, monitor, score_samples
+from canary.events import BatchResult, CheckEvent, EventType
+from canary.monitor import check, finish_check, monitor, route_account_result, score_samples
 from canary.storage import prepare_database, record_check
 
 
@@ -98,6 +98,36 @@ class MonitorTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "time_zone"):
             load_config(self.config)
 
+    def test_drift_then_recovery_changes_only_the_managed_memberships(self):
+        settings = CprConfig(base_url="https://example.invalid", admin_api_key="test", probe_key_name="test",
+                             probe_group_name="P", target_group_name="T", drift_group_name="D")
+        route = CprRound(settings, "probe", "target", "test", "drift")
+        account = CprAccount("account", "test@example.com", "normal")
+        batch = BatchResult(1, None, None, account)
+        groups = ["other", "target", "probe"]
+
+        async def move(account_id, source, destination):
+            self.assertEqual(account_id, account.id)
+            groups[:] = transferred_group_ids(groups, source, destination)
+
+        def handle(source, kind):
+            event = CheckEvent(kind, "expected", batch)
+            return asyncio.run(route_account_result(route, source, account, event, move))
+
+        self.assertEqual(handle("target", EventType.DRIFT_CONFIRMED).kind, EventType.DRIFT_CONFIRMED)
+        self.assertEqual(groups, ["other", "probe", "drift"])
+        for result in (EventType.DRIFT_CONFIRMED, EventType.CHECK_FAILED):
+            self.assertIsNone(handle("drift", result))
+            self.assertEqual(groups, ["other", "probe", "drift"])
+
+        groups.extend(["target", "added-since-drift"])
+        recovered = handle("drift", EventType.MATCHED)
+        self.assertEqual(recovered.kind, EventType.RECOVERED)
+        self.assertEqual(recovered.target_group_name, "T")
+        self.assertEqual(groups, ["other", "probe", "target", "added-since-drift"])
+        with self.assertRaises(CprError):
+            handle("drift", EventType.MATCHED)
+
     def test_cumulative_threshold_confirms_mismatch_without_further_sampling(self):
         detector = Detector()
         reference = Path(__file__).resolve().parents[2] / "data/gpt_reference.jsonl"
@@ -160,7 +190,7 @@ class MonitorTest(unittest.TestCase):
             stream.write('[[notifications]]\ntype = "bark"\ndevice_key = "private-key"\n')
         [channel] = load_config(self.config).notifications
         self.assertEqual(channel.server, "https://api.day.app")
-        self.assertEqual(channel.events, {EventType.DRIFT_CONFIRMED, EventType.CHECK_FAILED})
+        self.assertEqual(channel.events, {EventType.DRIFT_CONFIRMED, EventType.CHECK_FAILED, EventType.RECOVERED})
         with self.config.open("a") as stream:
             stream.write('events = ["inconclusive"]\n')
         with self.assertRaisesRegex(ConfigError, "notifications #1: events") as error:
@@ -181,7 +211,7 @@ class MonitorTest(unittest.TestCase):
         messages = []
         handler = logger.add(messages.append, format="{message}")
         try:
-            asyncio.run(finish_check(config, detector, None, stamp, [], None, "New result", account))
+            finish_check(config, detector, None, stamp, [], None, "New result", account)
         finally:
             logger.remove(handler)
         self.assertIn("backup@example.com", messages[0])

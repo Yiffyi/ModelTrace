@@ -27,19 +27,20 @@ workdir = "probe-workdir"
 # admin_api_key = "YOUR_ADMIN_API_KEY"
 # probe_group_name = "Canary Probe"
 # target_group_name = "Target Accounts"
+# drift_group_name = "Drift Accounts"  # Optional. Move drifting accounts here and recheck them in later rounds.
 # probe_key_name = "Canary Client"
 # provider_name = "my-cpr"  # Codex provider name; defaults to "canary_cpr".
 
 # Optional targets. Each [[notifications]] subscribes independently.
-# Omitting events subscribes to drift_confirmed and check_failed.
+# Omitting events subscribes to drift_confirmed, check_failed, and recovered.
 # [[notifications]]
 # type = "bark"
 # device_key = "YOUR_DEVICE_KEY"
 # server = "https://api.day.app"
-# events = ["drift_confirmed"]
+# events = ["drift_confirmed", "recovered"]
 
 # [[notifications]]
 # type = "feishu"
 # webhook = "https://open.feishu.cn/open-apis/bot/v2/hook/YOUR_TOKEN"
 # secret = "YOUR_SIGNING_SECRET"  # Only for a bot using signature verification.
-# events = ["drift_confirmed", "check_failed", "round_summary"]
+# events = ["drift_confirmed", "check_failed", "recovered", "round_summary"]

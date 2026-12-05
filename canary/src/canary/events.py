@@ -21,6 +21,7 @@ class EventType(StrEnum):
     DRIFT_CONFIRMED = "drift_confirmed"
     CHECK_FAILED = "check_failed"
     MATCHED = "matched"
+    RECOVERED = "recovered"
     ROUND_SUMMARY = "round_summary"
 
 
@@ -44,6 +45,7 @@ class CheckEvent:
     batch: BatchResult
     time: datetime = field(default_factory=lambda: datetime.now(UTC))
     timezone: ZoneInfo = _UTC_ZONE
+    target_group_name: str | None = None
 
 
 @dataclass
@@ -61,6 +63,12 @@ class RoundSummary:
     account_statuses: Counter[str] | None = None
     failure: RoundFailure | None = None
 
+    @property
+    def exit_code(self) -> int:
+        if self.errors or self.counts[EventType.CHECK_FAILED]:
+            return 2
+        return int(bool(self.counts[EventType.DRIFT_CONFIRMED]))
+
 
 type NotificationEvent = CheckEvent | RoundSummary
 
@@ -77,6 +85,7 @@ def build_event(expected_model: str, batch: BatchResult, *, timezone: ZoneInfo =
 
 _TITLES = {
     EventType.MATCHED: "🟢 Canary 指纹匹配",
+    EventType.RECOVERED: "🟢 Canary 指纹恢复",
     EventType.DRIFT_CONFIRMED: "🔴 Canary 指纹漂移",
     EventType.CHECK_FAILED: "🔴 Canary 巡检失败",
 }
@@ -173,6 +182,8 @@ def format_message(event: NotificationEvent) -> tuple[str, str]:
     lines = [f"- **预期模型** {_markdown_text(event.expected_model)}"]
     if batch.account is not None:
         lines.append(f"- **CPR 账号** {_markdown_text(batch.account.display_email)}")
+    if event.kind == EventType.RECOVERED and event.target_group_name is not None:
+        lines.append(f"- **已移回待测分组** {_markdown_text(event.target_group_name)}")
     lines.append(f"- **检查** #{batch.id} · {_format_time(event.time, event.timezone)}")
 
     score = batch.score

@@ -49,6 +49,7 @@ class CprConfigTest(unittest.TestCase):
         self.assertEqual(cpr.admin_api_key, "admin-test-key")
         self.assertEqual(cpr.probe_group_name, "Canary Probe")
         self.assertEqual(cpr.target_group_name, "Target Accounts")
+        self.assertIsNone(cpr.drift_group_name)
         self.assertEqual(cpr.probe_key_name, "巡检客户端")
         self.assertEqual(cpr.provider_name, "canary_cpr")
         self.assertNotIn(cpr.admin_api_key, repr(cpr))
@@ -57,6 +58,10 @@ class CprConfigTest(unittest.TestCase):
         provider_name = 'Canary-CPR 中文.example="probe"'
         cpr = self.load(CPR_SETTINGS + f"provider_name = '{provider_name}'\n").cpr
         self.assertEqual(cpr.provider_name, provider_name)
+
+    def test_cpr_drift_group_uses_configured_name(self):
+        cpr = self.load(CPR_SETTINGS + 'drift_group_name = "Canary 漂移"\n').cpr
+        self.assertEqual(cpr.drift_group_name, "Canary 漂移")
 
     def test_invalid_cpr_reports_field_without_secrets(self):
         for settings, field in (
@@ -68,6 +73,9 @@ class CprConfigTest(unittest.TestCase):
             (CPR_SETTINGS.replace('"Target Accounts"', '" "'), "target_group_name"),
             (CPR_SETTINGS.replace('"巡检客户端"', '""'), "probe_key_name"),
             (CPR_SETTINGS.replace('"Target Accounts"', '"Canary Probe"'), "must be different"),
+            (CPR_SETTINGS + 'drift_group_name = ""\n', "drift_group_name"),
+            (CPR_SETTINGS + 'drift_group_name = "Canary Probe"\n', "must be different"),
+            (CPR_SETTINGS + 'drift_group_name = "Target Accounts"\n', "must be different"),
             (CPR_SETTINGS.replace("/gateway/", "/gateway/v1/"), "base_url"),
             (CPR_SETTINGS.replace("/gateway/", "/gateway/?key=admin-test-key"), "base_url"),
             (CPR_SETTINGS + 'provider_name = " "\n', "provider_name"),

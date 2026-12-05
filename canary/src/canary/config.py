@@ -14,7 +14,7 @@ class ConfigError(ValueError):
     """Canary could not use its configuration."""
 
 
-_DEFAULT_EVENTS = frozenset((EventType.DRIFT_CONFIRMED, EventType.CHECK_FAILED))
+_DEFAULT_EVENTS = frozenset((EventType.DRIFT_CONFIRMED, EventType.CHECK_FAILED, EventType.RECOVERED))
 
 
 def _config_text(value: object, key: str) -> str:
@@ -59,6 +59,7 @@ class CprConfig:
     target_group_name: str
     probe_key_name: str
     provider_name: str = "canary_cpr"
+    drift_group_name: str | None = None
 
 
 def _notification_config(value: object) -> BarkConfig | FeishuConfig:
@@ -111,8 +112,10 @@ def _cpr_config(value: object) -> CprConfig:
     admin_api_key = values["admin_api_key"]
     if not admin_api_key.isascii() or any(char.isspace() for char in admin_api_key):
         raise ConfigError("admin_api_key must contain only ASCII characters without whitespace")
-    if values["probe_group_name"] == values["target_group_name"]:
-        raise ConfigError("probe_group_name and target_group_name must be different")
+    group_fields = ("probe_group_name", "target_group_name", "drift_group_name")
+    group_names = [values[key] for key in group_fields if key in values]
+    if len(set(group_names)) != len(group_names):
+        raise ConfigError(f"{', '.join(group_fields)} must be different")
     parts = urlsplit(_http_url(values["base_url"], "base_url"))
     if parts.path.rstrip("/").endswith("/v1"):
         raise ConfigError("base_url must point to the CPR root without the /v1 suffix")

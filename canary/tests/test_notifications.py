@@ -74,6 +74,18 @@ class EventTest(unittest.TestCase):
                 lines.extend(details)
                 self.assertEqual(body.splitlines(), lines)
 
+    def test_recovery_notification_names_the_account_and_destination_group(self):
+        batch = replace(
+            scored(18, "match", "expected"),
+            account=CprAccount("acct-18", "recovered@example.com", status="normal"),
+        )
+        event = replace(build_event("expected", batch), kind=EventType.RECOVERED, target_group_name="运营 [组]")
+        title, body = format_message(event)
+        self.assertEqual(title, "🟢 Canary 指纹恢复")
+        self.assertIn("- **CPR 账号** recovered@example.com", body)
+        self.assertIn("- **已移回待测分组** 运营 &#91;组&#93;", body)
+        self.assertIn("- **检查** #18 · ", body)
+
     def test_round_summary_counts_and_errors(self):
         started_at = datetime(2026, 11, 1, 5, 30, tzinfo=UTC)
         summary = RoundSummary(

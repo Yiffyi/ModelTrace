@@ -31,7 +31,7 @@ timezone = "Asia/Singapore"
 
 ### 通过 codex-proxy-rs 轮询账号
 
-在 CPR 中准备待测组、Canary 专用的 probe 组和 probe 客户端密钥，并取得管理员 API 密钥。把以下表加入同一个 `canary.toml`，三个名称填写 CPR 中对应记录的完整名称，区分大小写。配置文件含管理员凭证，请只给运行 Canary 的用户读取权限。
+在 CPR 中准备待测组、Canary 专用的 probe 组和 probe 客户端密钥，并取得管理员 API 密钥。把以下表加入同一个 `canary.toml`。名称填写 CPR 中对应记录的完整名称，区分大小写。配置文件含管理员凭证，请只给运行 Canary 的用户读取权限。
 
 ```toml
 [cpr]
@@ -40,14 +40,21 @@ admin_api_key = "YOUR_ADMIN_API_KEY"
 target_group_name = "Target Accounts"
 probe_group_name = "Canary Probe"
 probe_key_name = "Canary Client"
+# drift_group_name = "Drift Accounts"  # 可选，启用漂移跟踪
 provider_name = "my-cpr"  # 可选，默认 "canary_cpr"
 ```
 
-`base_url` 填 CPR 服务根地址。每轮开始时，Canary 用管理员凭证按名称查询两个组和客户端密钥的当前 ID，并读取该密钥的明文供本轮 Codex 会话使用。名称缺失或重名时，本轮在修改 CPR 之前报错。Canary 按需启用 probe 组和密钥，将密钥限定为 probe 组，再分页读取待测分组的全部账号，按当时的状态计数，只将 `normal` 账号排入本轮检测。绑定前会再次检查账号状态，若已发生变化就跳过并继续处理下一个账号。请让一个 Canary 实例独占这组和这把密钥。
+`base_url` 填 CPR 服务根地址。每轮开始时，Canary 用管理员凭证按名称查询已配置分组和客户端密钥的当前 ID，并读取该密钥的明文供本轮 Codex 会话使用。名称缺失或重名时，本轮在修改 CPR 之前报错。Canary 按需启用 probe 组和密钥，将密钥限定为 probe 组，再分页读取待测分组的全部账号，按当时的状态计数，只将 `normal` 账号排入本轮检测。绑定前会再次检查账号状态，若已发生变化就跳过并继续处理下一个账号。请让一个 Canary 实例独占 probe 组和这把密钥。
 
 `provider_name` 指定 Codex 会话访问 CPR 时使用的自定义 provider。Canary 用这个名称设置 `model_provider` 和对应的 `model_providers` 条目。
 
 账号按顺序检测。切换时先移除 probe 组的残留成员，再将目标账号加入组中，保留账号的其他分组。只有回读到 probe 组恰好包含目标账号一人时，才开始该账号的累计采样。某个账号切换或采样失败会留下错误记录，下一个账号重新切换并核验。最后清理 probe 组；若进程被强制终止，下次切换时也会清理残留。每个账号独立使用 `max_samples` 和提前结束阈值，日志、历史及通知均以邮箱标识账号。CPR 未提供邮箱时，显示“邮箱未提供”。`check` 的退出码取整轮最高值；`run` 在下一周期重新读取账号名单。
+
+#### 跟踪漂移账号
+
+在 CPR 中创建漂移组，并把它的名称填入 `[cpr].drift_group_name`。漂移组、待测组和 probe 组分别使用不同的分组。待测账号判定为漂移后会转入漂移组，转入和转回都保留该账号的其他分组。
+
+每轮先完成待测组巡检并推送该组总结，再复查漂移组中状态为 `normal` 的账号。本轮刚转入漂移组的账号从下一轮开始复查。复查匹配预期型号并成功移回待测组后，Canary 发送 `recovered` 提醒。仍然漂移或遇到故障的账号留在漂移组，结果记入日志和 SQLite。漂移组只推送恢复事件，`check` 的退出码仍取两个阶段的最高值。
 
 ### 采样上限和提前确认
 
@@ -90,33 +97,34 @@ SQLite 的 `checks` 表每行保存一次检测结果。CPR 单账号记录同�
 
 ## 通知推送
 
-在 `canary.toml` 末尾为每台 Bark 设备或每个飞书群机器人添加一个 `[[notifications]]`。下例让手机只接收指纹漂移，飞书群接收漂移、故障及每轮总结。
+在 `canary.toml` 末尾为每台 Bark 设备或每个飞书群机器人添加一个 `[[notifications]]`。下例让手机接收指纹漂移和恢复提醒，飞书群同时接收故障及待测组总结。
 
 ```toml
 [[notifications]]
 type = "bark"
 device_key = "你的设备密钥"
-events = ["drift_confirmed"]
+events = ["drift_confirmed", "recovered"]
 # server = "https://api.day.app"  # 自托管时填自己的服务地址
 
 [[notifications]]
 type = "feishu"
 webhook = "https://open.feishu.cn/open-apis/bot/v2/hook/你的令牌"
 secret = "机器人的签名密钥"  # 启用签名校验时填写，否则省略这行
-events = ["drift_confirmed", "check_failed", "round_summary"]
+events = ["drift_confirmed", "check_failed", "recovered", "round_summary"]
 ```
 
 | 订阅事件 | 触发时机 |
 | --- | --- |
 | `drift_confirmed` | 第一候选与预期型号不同、预期型号未收录，或补采耗尽后有效样本不足。 |
-| `check_failed` | 采样失败，或 CPR 配置同步、账号切换及清理失败。 |
+| `check_failed` | 采样失败，或 CPR 配置同步、账号切换、转组及清理失败。 |
 | `matched` | 达到采样上限或提前确认时，第一候选匹配预期型号。 |
-| `round_summary` | 每轮巡检结束后发送一次，汇总匹配、漂移、失败与跳过的数量，CPR 模式下另附待测分组的账号状态统计。 |
+| `recovered` | 漂移组账号的指纹恢复匹配，且已成功移回待测组。 |
+| `round_summary` | 待测组巡检结束后发送一次，汇总匹配、漂移、失败与跳过的数量，CPR 模式下另附待测分组的账号状态统计。直连模式每轮也发送一次。 |
 
-每个渠道省略 `events` 时默认订阅 `drift_confirmed` 和 `check_failed`。配置中的 webhook 和密钥应保存在本机私有的 TOML 文件中。飞书若启用关键词校验，可将 `Canary` 加入允许的关键词。
+每个渠道省略 `events` 时默认订阅 `drift_confirmed`、`check_failed` 和 `recovered`。已显式配置 `events` 的渠道，可将 `recovered` 加入列表来接收恢复提醒。配置中的 webhook 和密钥应保存在本机私有的 TOML 文件中。飞书若启用关键词校验，可将 `Canary` 加入允许的关键词。
 
 `canary check` 和 `canary run` 都在单次检测结果写入 SQLite 后推送对应事件，正文附记录 ID。只想接收汇总时，设置 `events = ["round_summary"]`。Bark 使用 Markdown 正文，飞书使用 Markdown 消息卡片。时间均按配置的 `timezone` 显示。
 
 总结标题形如 **🔴 Canary 巡检总结 · 匹配 10/12**。分母是实际检查数，包含匹配、漂移和巡检失败。跳过的账号单独计数。全数匹配为 🟢，出现漂移或故障为 🔴，其余账号均匹配但有跳过、或整轮无可测账号时为 🟡。
 
-CPR 总结在该轮账号处理与清理结束后发送，先展示待测分组名及轮初六类账号的数量（正常、限流、额度耗尽、额度暂停、已停用、错误），再展示本轮巡检结果。准备失败时，正文注明统计未取得，准备和清理故障也会在总结中列出。完整故障详情可在历史记录中查看。投递失败会记入运行日志，其他渠道继续发送。
+CPR 总结在待测组账号处理与清理结束后发送，先展示待测分组名及轮初六类账号的数量（正常、限流、额度耗尽、额度暂停、已停用、错误），再展示待测组的巡检结果。准备失败时，正文注明统计未取得，准备和清理故障也会在总结中列出。完整故障详情可在历史记录中查看。投递失败会记入运行日志，其他渠道继续发送。

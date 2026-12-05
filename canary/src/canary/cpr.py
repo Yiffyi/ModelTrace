@@ -32,6 +32,7 @@ class CprRound:
     probe_group_id: str
     target_group_id: str
     probe_api_key: str = field(repr=False)
+    drift_group_id: str | None
 
 
 def resolve_name(records: list[dict[str, Any]], name: str, kind: str) -> dict[str, Any]:
@@ -60,6 +61,15 @@ def _group_ids(record: dict[str, Any]) -> list[str]:
     ):
         raise CprError("CPR 返回了无效的分组关系")
     return [group["id"] for group in groups]
+
+
+def transferred_group_ids(groups: list[str], source: str, destination: str) -> list[str]:
+    if source not in groups:
+        raise CprError("CPR 账号已离开源分组")
+    updated = [group for group in groups if group != source]
+    if destination not in updated:
+        updated.append(destination)
+    return updated
 
 
 class CprClient:
@@ -150,6 +160,9 @@ class CprClient:
         groups = [group async for group in self._page_items("account-groups/options")]
         probe = resolve_name(groups, self.config.probe_group_name, "分组")
         target = resolve_name(groups, self.config.target_group_name, "分组")
+        drift_id = None
+        if self.config.drift_group_name is not None:
+            drift_id = resolve_name(groups, self.config.drift_group_name, "分组")["id"]
         key = await self._probe_key(self.config.probe_key_name)
         key_id = key["id"]
         reveal = await self._request("GET", "client-keys/reveal", params={"id": key_id})
@@ -165,7 +178,7 @@ class CprClient:
             )
         if probe.get("enabled") is not True:
             await self._request("POST", "account-groups/enable", json={"id": probe["id"]})
-        return CprRound(self.config, probe["id"], target["id"], plaintext)
+        return CprRound(self.config, probe["id"], target["id"], plaintext, drift_id)
 
     async def members(self, group_id: str) -> list[CprAccount]:
         accounts = []
@@ -194,9 +207,15 @@ class CprClient:
         return record
 
     async def _set_account_groups(self, account_id: str, group_ids: list[str]) -> None:
-        await self._request(
+        result = await self._request(
             "POST", "accounts/batch-update", json={"accountIds": [account_id], "groupIds": group_ids},
         )
+        if result.get("accountIds") != [account_id]:
+            raise CprError("CPR 未确认账号分组已更新")
+
+    async def move(self, account_id: str, source_group_id: str, destination_group_id: str) -> None:
+        groups = _group_ids(await self._account(account_id))
+        await self._set_account_groups(account_id, transferred_group_ids(groups, source_group_id, destination_group_id))
 
     async def clear(self, probe_group: str) -> None:
         members = await self.members(probe_group)
@@ -207,7 +226,7 @@ class CprClient:
         if members and await self.members(probe_group):
             raise CprError("CPR 探针组仍有残留账号")
 
-    async def select(self, account_id: str, route: CprRound) -> bool:
+    async def select(self, account_id: str, route: CprRound, source_group_id: str) -> bool:
         """Return False if the queued account is no longer normal."""
         probe = route.probe_group_id
         await self.clear(probe)
@@ -215,8 +234,8 @@ class CprClient:
         if account.get("status") != "normal":
             return False
         groups = _group_ids(account)
-        if route.target_group_id not in groups:
-            raise CprError("CPR 账号已离开目标组")
+        if source_group_id not in groups:
+            raise CprError("CPR 账号已离开源分组")
         if probe not in groups:
             await self._set_account_groups(account_id, [*groups, probe])
 
