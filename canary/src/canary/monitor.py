@@ -82,7 +82,7 @@ async def score_samples(config: Config, detector: Detector, source: AsyncIterabl
     crossed = False
     async for sample in source:
         samples.append(sample)
-        score = detector.score(config.model, samples)
+        score = detector.score(config.model, samples, accepted_model_pattern=config.accepted_model_pattern)
         probability = score["probability"]
         crossed = threshold is not None and probability is not None and probability > threshold
         logger.info("累计 {}/{} 份有效样本 · 第一候选 {} ({:.2%})",
@@ -91,7 +91,7 @@ async def score_samples(config: Config, detector: Detector, source: AsyncIterabl
             break
     else:
         if score is None:
-            score = detector.score(config.model, samples)
+            score = detector.score(config.model, samples, accepted_model_pattern=config.accepted_model_pattern)
         score.update(outcome="mismatch", reason="insufficient_samples")
     score.update(threshold_confirmed=crossed, early_stop_probability=threshold, max_samples=config.max_samples)
     return score

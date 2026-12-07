@@ -14,6 +14,8 @@ timeout_seconds = 300
 max_samples = 3
 # Stop early when the leading candidate's cumulative probability exceeds this threshold.
 # early_stop_probability = 0.99
+# Optionally accept a leading candidate whose full model ID matches this Python regex.
+# accepted_model_pattern = 'gpt-6\.2-astra'
 
 database = "canary.sqlite3"
 workdir = "probe-workdir"

@@ -1,3 +1,4 @@
+import re
 import tomllib
 from dataclasses import MISSING, dataclass, field, fields
 from datetime import datetime
@@ -134,6 +135,7 @@ class Config:
     timeout_seconds: int = 300
     max_samples: int = 3
     early_stop_probability: float | None = None
+    accepted_model_pattern: re.Pattern[str] | None = None
     database: Path = Path("canary.sqlite3")
     workdir: Path = Path("probe-workdir")
     notifications: tuple[BarkConfig | FeishuConfig, ...] = ()
@@ -216,6 +218,14 @@ def load_config(path: Path) -> Config:
     ):
         raise ConfigError(f"{path}: 'early_stop_probability' must be a number between 0 and 1 inclusive")
 
+    accepted_model_pattern = None
+    if "accepted_model_pattern" in values:
+        pattern = string("accepted_model_pattern")
+        try:
+            accepted_model_pattern = re.compile(pattern)
+        except (re.PatternError, OverflowError, RecursionError) as error:
+            raise ConfigError(f"{path}: invalid 'accepted_model_pattern': {error}") from error
+
     channels = values.get("notifications", [])
     if not isinstance(channels, list):
         raise ConfigError(f"{path}: expected an array of [[notifications]] tables")
@@ -239,6 +249,7 @@ def load_config(path: Path) -> Config:
         timeout_seconds=positive_integer("timeout_seconds", Config.timeout_seconds),
         max_samples=positive_integer("max_samples", Config.max_samples),
         early_stop_probability=float(probability) if probability is not None else None,
+        accepted_model_pattern=accepted_model_pattern,
         database=location("database", Config.database),
         workdir=location("workdir", Config.workdir),
         notifications=tuple(notifications),

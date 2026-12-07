@@ -51,6 +51,7 @@ class ConfigTest(unittest.TestCase):
         config = self.load()
         self.assertEqual(config.max_samples, 3)
         self.assertIsNone(config.early_stop_probability)
+        self.assertIsNone(config.accepted_model_pattern)
 
     def test_configured_cap_and_threshold(self):
         for value in ("0", "0.25", "1"):
@@ -69,3 +70,13 @@ class ConfigTest(unittest.TestCase):
         for value in ("-0.01", "1.01", "nan", "inf", "true", '"0.5"'):
             with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "early_stop_probability"):
                 self.load(f"early_stop_probability = {value}\n")
+
+    def test_accepted_model_pattern_accepts_toml_literal_regex(self):
+        pattern = r"gpt-6\.2-(sol|astra)"
+        config = self.load(f"accepted_model_pattern = '{pattern}'\n")
+        self.assertIsNotNone(config.accepted_model_pattern.fullmatch("gpt-6.2-astra"))
+
+    def test_invalid_accepted_model_pattern_names_the_setting(self):
+        for value in ("true", '""', '"  "', '"["', '"a{99999999999999999999}"'):
+            with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "accepted_model_pattern"):
+                self.load(f"accepted_model_pattern = {value}\n")

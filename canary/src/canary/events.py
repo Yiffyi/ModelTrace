@@ -199,6 +199,8 @@ def format_message(event: NotificationEvent) -> tuple[str, str]:
         prediction, probability = score["prediction"], score["probability"]
         if prediction is not None and probability is not None:
             lines.append(f"- **第一候选** {_markdown_text(prediction)}（{probability:.1%}）")
+        if score["reason"] == "accepted_model_pattern":
+            lines.append("- **匹配依据** 第一候选符合宽容模式正则")
         if event.kind == EventType.DRIFT_CONFIRMED:
             if score["reason"] == "insufficient_samples":
                 reason = "样本不足"

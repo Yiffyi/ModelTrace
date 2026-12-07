@@ -128,7 +128,7 @@ class MonitorTest(unittest.TestCase):
         with self.assertRaises(CprError):
             handle("drift", EventType.MATCHED)
 
-    def test_cumulative_threshold_confirms_mismatch_without_further_sampling(self):
+    def test_cumulative_detection_with_exact_and_regex_matching(self):
         detector = Detector()
         reference = Path(__file__).resolve().parents[2] / "data/gpt_reference.jsonl"
         with reference.open() as stream:
@@ -139,6 +139,9 @@ class MonitorTest(unittest.TestCase):
             ]
         model = "gpt-6.2-astra"
         config = replace(load_config(self.config), model=model, max_samples=4)
+        with self.config.open("a") as stream:
+            stream.write(r"accepted_model_pattern = 'gpt-6\.2-(sol|astra)'" + "\n")
+        tolerant = replace(load_config(self.config), model="deployment-alias", max_samples=4)
         threshold = detector.score(model, samples[:1])["probability"]
 
         # Replay recorded samples at the acquisition boundary; scoring, storage,
@@ -152,21 +155,31 @@ class MonitorTest(unittest.TestCase):
 
         config.workdir.mkdir()
         prepare_database(config.database)
+        cases = [
+            (config, threshold, 2, "mismatch"), (config, None, 4, "mismatch"),
+            (tolerant, threshold, 2, "match"), (tolerant, None, 4, "match"),
+        ]
         with patch("canary.monitor.valid_samples", new=replay):
-            for cutoff, count in ((threshold, 2), (None, 4)):
+            for settings, cutoff, count, outcome in cases:
                 consumed = 0
-                self.assertEqual(asyncio.run(check(replace(config, early_stop_probability=cutoff), detector)), 1)
+                code = asyncio.run(check(replace(settings, early_stop_probability=cutoff), detector))
+                self.assertEqual(code, 0 if outcome == "match" else 1)
                 self.assertEqual(consumed, count)
         with closing(sqlite3.connect(config.database)) as db:
-            early, capped = db.execute("SELECT outcome, score FROM checks ORDER BY id").fetchall()
-        for (outcome, stored), count in ((early, 2), (capped, 4)):
+            results = db.execute("SELECT outcome, score FROM checks ORDER BY id").fetchall()
+        for (outcome, stored), (settings, _, count, expected) in zip(results, cases, strict=True):
             score = json.loads(stored)
-            self.assertEqual(outcome, "mismatch")
+            self.assertEqual(outcome, expected)
+            self.assertEqual(score["expected_model"], settings.model)
+            self.assertEqual(score["prediction"], "gpt-6.2-sol")
+            if expected == "match":
+                self.assertEqual(score["reason"], "accepted_model_pattern")
+                self.assertEqual(score["accepted_model_pattern"], tolerant.accepted_model_pattern.pattern)
             self.assertEqual(score["sample_count"], count)
             self.assertEqual(score["threshold_confirmed"], count == 2)
             self.assertAlmostEqual(score["probability"], detector.score(model, samples[:count])["probability"])
 
-        incomplete = replace(config, model="gpt-6.2-sol", max_samples=5)
+        incomplete = replace(tolerant, max_samples=5)
         for count in (0, 4):
             with self.subTest(count=count):
                 score = asyncio.run(score_samples(incomplete, detector, replay(count=count)))
@@ -176,7 +189,9 @@ class MonitorTest(unittest.TestCase):
                 self.assertEqual(score["max_samples"], 5)
                 self.assertFalse(score["threshold_confirmed"])
                 if count:
-                    scored = detector.score(incomplete.model, samples[:count])
+                    scored = detector.score(
+                        incomplete.model, samples[:count], accepted_model_pattern=incomplete.accepted_model_pattern,
+                    )
                     self.assertEqual(scored["outcome"], "match")
                     self.assertEqual(score["prediction"], scored["prediction"])
                     self.assertEqual(score["probability"], scored["probability"])

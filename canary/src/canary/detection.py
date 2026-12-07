@@ -7,6 +7,7 @@ import sys
 from collections.abc import Sequence
 from importlib import import_module
 from pathlib import Path
+from re import Pattern
 from threading import Lock
 from types import ModuleType
 from typing import Literal, NotRequired, TypedDict
@@ -33,9 +34,13 @@ class SampleValidation(TypedDict):
     accepted: bool
 
 
+type DetectionReason = Literal["expected_model_not_in_bank", "insufficient_samples", "accepted_model_pattern"]
+
+
 class DetectionResult(TypedDict):
     outcome: Literal["match", "mismatch"]
-    reason: Literal["expected_model_not_in_bank", "insufficient_samples"] | None
+    reason: DetectionReason | None
+    accepted_model_pattern: str | None
     threshold_confirmed: NotRequired[bool]
     max_samples: NotRequired[int]
     early_stop_probability: NotRequired[float | None]
@@ -105,7 +110,9 @@ class Detector:
             "accepted": parsed_numbers >= minimum_numbers,
         }
 
-    def score(self, expected_model: str, samples: Sequence[Sample]) -> DetectionResult:
+    def score(
+        self, expected_model: str, samples: Sequence[Sample], *, accepted_model_pattern: Pattern[str] | None = None,
+    ) -> DetectionResult:
         for index, sample in enumerate(samples, start=1):
             validation = self.validate_sample(sample["text"], sample["expected_count"])
             if not validation["accepted"]:
@@ -124,17 +131,21 @@ class Detector:
         )
 
         outcome: Literal["match", "mismatch"] = "mismatch"
-        reason: Literal["expected_model_not_in_bank", "insufficient_samples"] | None = None
-        if not samples:
+        reason: DetectionReason | None = None
+        if prediction is None:
             reason = "insufficient_samples"
-        elif bank_model is None:
-            reason = "expected_model_not_in_bank"
         elif prediction == bank_model:
             outcome = "match"
+        elif accepted_model_pattern is not None and accepted_model_pattern.fullmatch(prediction):
+            outcome = "match"
+            reason = "accepted_model_pattern"
+        elif bank_model is None:
+            reason = "expected_model_not_in_bank"
 
         return {
             "outcome": outcome,
             "reason": reason,
+            "accepted_model_pattern": accepted_model_pattern.pattern if accepted_model_pattern is not None else None,
             "sample_count": result.get("used_outputs", 0),
             "expected_model": bank_model or expected_model,
             "expected_model_in_bank": bank_model is not None,

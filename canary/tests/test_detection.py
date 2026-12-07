@@ -1,4 +1,5 @@
 import json
+import re
 import unittest
 from itertools import islice
 from pathlib import Path
@@ -62,13 +63,15 @@ class DetectionTest(unittest.TestCase):
                 previous_probability = result["probability"]
 
     def test_joint_score_compares_accepted_model_against_expectation(self) -> None:
+        # A prefix alone does not admit gpt-6.2-sol, but an exact model match still succeeds.
+        prefix = re.compile(r"gpt-6\.2")
         for expected, outcome in [
             (" GPT-6.2-SOL ", "match"),
             ("gpt-6.2-astra", "mismatch"),
             ("unlisted-model", "mismatch"),
         ]:
             with self.subTest(expected=expected):
-                result = self.detector.score(expected, self.samples[:3])
+                result = self.detector.score(expected, self.samples[:3], accepted_model_pattern=prefix)
                 self.assertEqual(result["outcome"], outcome)
                 self.assertEqual(result["accepted_model"], "gpt-6.2-sol")
                 self.assertEqual(result["expected_model_in_bank"], expected != "unlisted-model")
