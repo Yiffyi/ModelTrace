@@ -1,0 +1,169 @@
+{
+  "codex": "0.174.0",
+  "probe_restored": true,
+  "cases": [
+    {
+      "case": "natural",
+      "effort": "low",
+      "char_cap": null,
+      "timeline": [
+        [
+          0.004,
+          "turn/started",
+          {}
+        ],
+        [
+          0.009,
+          "item/started",
+          {
+            "type": "userMessage",
+            "phase": null
+          }
+        ],
+        [
+          0.009,
+          "item/completed",
+          {
+            "type": "userMessage",
+            "chars": 0
+          }
+        ],
+        [
+          5.951,
+          "item/started",
+          {
+            "type": "agentMessage",
+            "phase": "final_answer"
+          }
+        ],
+        [
+          5.951,
+          "first_delta",
+          {}
+        ],
+        [
+          5.951,
+          "item/completed",
+          {
+            "type": "agentMessage",
+            "chars": 3
+          }
+        ],
+        [
+          5.951,
+          "thread/tokenUsage/updated",
+          {
+            "chars": 3,
+            "output": 6
+          }
+        ],
+        [
+          5.951,
+          "turn/completed",
+          {
+            "status": "completed"
+          }
+        ]
+      ],
+      "deltas": 2,
+      "received_chars": 3,
+      "usage": [
+        {
+          "totalTokens": 11678,
+          "inputTokens": 11672,
+          "cachedInputTokens": 9856,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 6,
+          "reasoningOutputTokens": 0
+        }
+      ],
+      "status": "completed"
+    },
+    {
+      "case": "interrupt",
+      "effort": "low",
+      "char_cap": 1000,
+      "timeline": [
+        [
+          0.002,
+          "turn/started",
+          {}
+        ],
+        [
+          0.004,
+          "item/started",
+          {
+            "type": "userMessage",
+            "phase": null
+          }
+        ],
+        [
+          0.004,
+          "item/completed",
+          {
+            "type": "userMessage",
+            "chars": 0
+          }
+        ],
+        [
+          3.248,
+          "item/started",
+          {
+            "type": "reasoning",
+            "phase": null
+          }
+        ],
+        [
+          3.25,
+          "item/completed",
+          {
+            "type": "reasoning",
+            "chars": 0
+          }
+        ],
+        [
+          3.293,
+          "item/started",
+          {
+            "type": "agentMessage",
+            "phase": "final_answer"
+          }
+        ],
+        [
+          3.293,
+          "first_delta",
+          {}
+        ],
+        [
+          15.616,
+          "interrupt_sent",
+          {
+            "received": 1001
+          }
+        ],
+        [
+          15.617,
+          "interrupt_ack",
+          {}
+        ],
+        [
+          15.617,
+          "turn/completed",
+          {
+            "status": "interrupted"
+          }
+        ]
+      ],
+      "deltas": 621,
+      "received_chars": 1006,
+      "usage": [],
+      "status": "interrupted",
+      "kept_chars": 998,
+      "requested_numbers": 308,
+      "parsed_numbers": 212,
+      "minimum_numbers": 170,
+      "accepted": true,
+      "scorer_returned_prediction": true
+    }
+  ]
+}

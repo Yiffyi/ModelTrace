@@ -53,6 +53,35 @@ class ConfigTest(unittest.TestCase):
         self.assertIsNone(config.early_stop_probability)
         self.assertIsNone(config.accepted_model_pattern)
 
+    def test_sampling_backend_defaults_to_exec(self):
+        config = self.load()
+        self.assertEqual(config.backend, "exec")
+        self.assertIsNone(config.max_output_chars_per_sample)
+        with self.assertRaisesRegex(ConfigError, "'backend' must be 'exec' or 'app-server'"):
+            self.load('backend = "stdio"\n')
+
+    def test_app_server_accepts_an_optional_output_limit(self):
+        config = self.load('backend = "app-server"\n')
+        self.assertEqual(config.backend, "app-server")
+        self.assertIsNone(config.max_output_chars_per_sample)
+        config = self.load('backend = "app-server"\nmax_output_chars_per_sample = 1800\n')
+        self.assertEqual(config.max_output_chars_per_sample, 1800)
+
+    def test_output_limit_requires_app_server_and_a_positive_integer(self):
+        with self.assertRaisesRegex(ConfigError, "max_output_chars_per_sample.*requires backend"):
+            self.load("max_output_chars_per_sample = 1800\n")
+        for value in ("0", "-1", "1.5", "true", '"1800"'):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ConfigError, "max_output_chars_per_sample.*positive integer"),
+            ):
+                self.load(f'backend = "app-server"\nmax_output_chars_per_sample = {value}\n')
+
+    def test_profile_uses_exec_backend(self):
+        self.assertEqual(self.load('profile = "probe"\n').profile, "probe")
+        with self.assertRaisesRegex(ConfigError, "profile.*CODEX_HOME/config.toml"):
+            self.load('backend = "app-server"\nprofile = "probe"\n')
+
     def test_configured_cap_and_threshold(self):
         for value in ("0", "0.25", "1"):
             with self.subTest(value=value):

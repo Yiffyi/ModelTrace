@@ -4,7 +4,7 @@ Canary 用独立的 Codex 登录目录和全新临时会话，定期采集模型
 
 ## 配置
 
-下列命令从仓库根目录执行。需要 uv、Python 3.14 和支持 `codex exec --ephemeral --json` 的 Codex CLI。CPR 模式的客户端验证使用 Codex CLI 0.173.0。
+下列命令从仓库根目录执行。需要 uv、Python 3.14 和 Codex CLI。默认后端使用 `codex exec --ephemeral --json`。App Server 后端已用 Codex CLI 0.174.0 验证。
 
 ```sh
 uv sync --project canary --locked
@@ -14,7 +14,7 @@ cp canary/canary.example.toml ~/.config/modeltrace-canary/canary.toml
 CODEX_HOME="$HOME/.codex-canary" codex login
 ```
 
-编辑复制的 `canary.toml`，将 `model` 和 `effort` 设为要巡检的模型及推理强度。Canary 用 `model` 与库中型号比对。专用 Codex 目录可放置 `config.toml` 来配置 provider。如需选择命名配置，在 Canary TOML 中设置 `profile = "probe"`，对应 `$CODEX_HOME/probe.config.toml`。Canary 将模型和推理强度作为每次执行的显式参数。使用自定义 provider 时，在 daemon 环境中提供该 provider 所需的认证。
+编辑复制的 `canary.toml`，将 `model` 和 `effort` 设为要巡检的模型及推理强度。Canary 用 `model` 与库中型号比对。专用 Codex 目录可放置 `config.toml` 来配置 provider。使用 `exec` 后端时，可设置 `profile = "probe"` 选择 `$CODEX_HOME/probe.config.toml`。使用 App Server 后端时，将 Codex 设置放在专用 `$CODEX_HOME/config.toml`，并省略 `profile`。Canary 将模型和推理强度作为每次执行的显式参数。使用自定义 provider 时，在 daemon 环境中提供该 provider 所需的认证。
 
 `timeout_seconds` 控制单次 Codex 调用时限，默认 300 秒。`workdir` 是探针使用的工作目录，建议选择工作项目之外的空目录，以便控制加载的项目指令。`database` 指定 SQLite 历史文件。相对路径都按 Canary 配置文件所在目录解析。完整字段见 [配置样例](canary.example.toml)。
 
@@ -79,6 +79,19 @@ accepted_model_pattern = 'gpt-6\.2-astra'
 
 Canary 先比较第一候选与 `model`，也接受完整型号符合正则的第一候选，即使 `model` 尚未收录。正则默认区分大小写，可加 `(?i)` 忽略大小写。提前结束仍使用第一候选自身的概率，只有超过 `early_stop_probability` 才在样本上限前确认。补采耗尽且有效样本不足仍判为漂移。这套判定同时用于待测组巡检和漂移组复查。
 
+### App Server 后端和输出上限
+
+在 `canary.toml` 顶层设置 `backend = "app-server"`，可为每次采样设置可见输出上限。默认后端是 `exec`，省略上限时生成自然结束或受 `timeout_seconds` 限制。
+
+```toml
+backend = "app-server"
+max_output_chars_per_sample = 1800
+```
+
+App Server 为每条挑战开启独立临时会话。上限按 Unicode 字符计数，包括数字、分隔符和换行。达到上限时，Canary 请求中断并裁去多出的字符和末尾可能残缺的数字。上游可能在收到请求前继续生成少量内容，因此该配置约束的是本地保留的可见文本。计费 token 和不可见的推理 token 不在该上限内。 [App Server 协议](https://developers.openai.com/codex/app-server/)
+
+建议从 1,800 字符起步，给常规样本留足空间。截断后的数字达到原挑战的校验门槛时，样本仍参与累计评分和提前结束判断。数字不足时按常规样本补采，用尽尝试次数后按有效样本不足判为漂移。检测记录保存是否截断、收到的字符数和实际保留的字符数。
+
 ## 运行
 
 ```sh
@@ -91,7 +104,7 @@ uv run --project canary canary history -c ~/.config/modeltrace-canary/canary.tom
 
 ## 检测结果
 
-每条挑战使用新的 `codex exec --ephemeral` 会话。遇到有效数字不足或工具事件时，换一条挑战补采。每组最多尝试 `2 × max_samples` 次。用尽尝试次数仍缺少有效样本时，记为漂移，并记录实际有效样本数。有部分有效样本时保留累计候选和概率，零份有效样本时这两个字段为空。每组采样结束后记录结果，并向订阅该事件的渠道推送。
+每条挑战使用新的临时会话。常规输出的有效数字不足或出现工具事件时，换一条挑战补采。每组最多尝试 `2 × max_samples` 次。用尽尝试次数仍缺少有效样本时，记为漂移，并记录实际有效样本数。有部分有效样本时保留累计候选和概率，零份有效样本时这两个字段为空。每组采样结束后记录结果，并向订阅该事件的渠道推送。
 
 日志以 Loguru 默认格式写入标准错误，在终端显示颜色。要同时保存纯文本日志，在 `canary.toml` 顶层（各个表之前）设置 `log_file = "logs/canary.log"`。相对路径按配置文件所在目录解析，每次运行向同一文件追加。错误详情按实际内容输出，可能包含 URL 或凭证。
 

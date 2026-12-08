@@ -3,12 +3,16 @@
 codex_home = "~/.codex-canary"
 model = "gpt-6.2-sol"
 effort = "high"
-# profile = "canary"
+# profile = "canary"  # Exec only. For app-server, configure CODEX_HOME/config.toml.
 
 # Minute, hour, day of month, month, day of week. Evaluated in the IANA timezone below.
 cron = "0 */6 * * *"
 timezone = "UTC"
 timeout_seconds = 300
+
+# Default backend is "exec". Use "app-server" to stream and limit visible output.
+# backend = "app-server"
+# max_output_chars_per_sample = 1800  # Optional with "app-server"; counts Unicode characters.
 
 # Maximum samples per check. With no early-stop threshold, sample to this limit.
 max_samples = 3

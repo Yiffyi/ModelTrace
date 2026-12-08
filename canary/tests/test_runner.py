@@ -1,7 +1,8 @@
 import json
 import unittest
 
-from canary.runner import InvalidSample, ProbeError, _final_message
+from canary.probe import InvalidSample, ProbeError
+from canary.runner import _final_message
 
 
 class ProbeResultTest(unittest.TestCase):

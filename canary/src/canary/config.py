@@ -130,6 +130,8 @@ class Config:
     model: str
     effort: str
     profile: str | None = None
+    backend: str = "exec"
+    max_output_chars_per_sample: int | None = None
     cron: str = "0 */6 * * *"
     timezone: ZoneInfo = ZoneInfo("UTC")
     timeout_seconds: int = 300
@@ -179,7 +181,7 @@ def load_config(path: Path) -> Config:
             raise ConfigError(f"{path}: {key!r} contains a NUL character")
         return value
 
-    def positive_integer(key: str, default: int) -> int:
+    def positive_integer(key: str, default: int | None = None) -> int:
         value = values.get(key, default)
         if type(value) is not int or value < 1:
             raise ConfigError(f"{path}: {key!r} must be a positive integer")
@@ -197,6 +199,20 @@ def load_config(path: Path) -> Config:
         raise ConfigError(
             f"{path}: 'codex_home' must point to an existing directory: {codex_home}"
         )
+
+    backend = string("backend", Config.backend)
+    if backend not in ("exec", "app-server"):
+        raise ConfigError(f"{path}: 'backend' must be 'exec' or 'app-server'")
+    profile = string("profile") if "profile" in values else None
+    if backend == "app-server" and profile is not None:
+        raise ConfigError(
+            f"{path}: 'profile' requires backend = 'exec'. Configure app-server in CODEX_HOME/config.toml"
+        )
+    max_output_chars_per_sample = None
+    if "max_output_chars_per_sample" in values:
+        if backend != "app-server":
+            raise ConfigError(f"{path}: 'max_output_chars_per_sample' requires backend = 'app-server'")
+        max_output_chars_per_sample = positive_integer("max_output_chars_per_sample")
 
     schedule = string("cron", Config.cron)
     timezone = Config.timezone
@@ -243,7 +259,9 @@ def load_config(path: Path) -> Config:
         codex_home=codex_home,
         model=string("model"),
         effort=string("effort"),
-        profile=string("profile") if "profile" in values else None,
+        profile=profile,
+        backend=backend,
+        max_output_chars_per_sample=max_output_chars_per_sample,
         cron=schedule,
         timezone=timezone,
         timeout_seconds=positive_integer("timeout_seconds", Config.timeout_seconds),

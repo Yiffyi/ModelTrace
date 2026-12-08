@@ -13,7 +13,8 @@ from .cpr import CprAccount, CprClient, CprError, CprRound
 from .detection import DetectionResult, Detector, Sample
 from .events import CheckEvent, EventType, RoundFailure, RoundSummary, build_event
 from .notifiers import notify
-from .runner import InvalidSample, ProbeError, run_probe
+from .probe import InvalidSample, ProbeError
+from .runner import run_probe
 from .storage import prepare_database, record_check
 
 
@@ -58,21 +59,33 @@ async def valid_samples(
     # Draw small packets to vary the prompts without preparing the entire budget.
     packets = (detector.generate_challenges(min(3, budget - start)) for start in range(0, budget, 3))
     for challenge in chain.from_iterable(packets):
-        attempt = {"id": challenge["id"], "expected_count": challenge["expected_count"]}
+        attempt = {"id": challenge["id"], "expected_count": challenge["expected_count"], "backend": config.backend}
+        if config.max_output_chars_per_sample is not None:
+            attempt["max_output_chars_per_sample"] = config.max_output_chars_per_sample
         attempts.append(attempt)
         try:
-            text = await run_probe(
+            output = await run_probe(
                 challenge["prompt"], codex_home=config.codex_home, cwd=config.workdir,
                 model=config.model, effort=config.effort, profile=config.profile,
-                timeout_seconds=config.timeout_seconds, cpr=route,
+                timeout_seconds=config.timeout_seconds, cpr=route, backend=config.backend,
+                max_output_chars_per_sample=config.max_output_chars_per_sample,
             )
         except InvalidSample as exc:
             attempt.update(accepted=False, error=str(exc))
             continue
-        validation = detector.validate_sample(text, challenge["expected_count"])
+        except ProbeError as exc:
+            attempt.update(accepted=False, error=str(exc))
+            raise
+        if output.received_chars is not None:
+            attempt.update(received_chars=output.received_chars, kept_chars=len(output.text), truncated=output.truncated)
+        validation = detector.validate_sample(output.text, challenge["expected_count"])
         attempt.update(validation)
+        if output.truncated:
+            logger.info("采样达到字符上限 {} · 保留 {} 字符 · 完整数字 {}/{}（最低要求）",
+                        config.max_output_chars_per_sample, len(output.text),
+                        validation["parsed_numbers"], validation["minimum_numbers"])
         if validation["accepted"]:
-            yield {"text": text, "expected_count": challenge["expected_count"]}
+            yield {"text": output.text, "expected_count": challenge["expected_count"]}
 
 
 async def score_samples(config: Config, detector: Detector, source: AsyncIterable[Sample]) -> DetectionResult:

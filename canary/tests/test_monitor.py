@@ -3,6 +3,7 @@ import base64
 import hmac
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -30,6 +31,7 @@ from canary.cpr import CprAccount, CprError, CprRound, transferred_group_ids
 from canary.detection import Detector
 from canary.events import BatchResult, CheckEvent, EventType
 from canary.monitor import check, finish_check, monitor, route_account_result, score_samples
+from canary.probe import ProbeOutput
 from canary.storage import prepare_database, record_check
 
 
@@ -198,6 +200,43 @@ class MonitorTest(unittest.TestCase):
                 else:
                     self.assertIsNone(score["prediction"])
                     self.assertIsNone(score["probability"])
+
+    def test_truncated_sample_can_qualify_after_a_short_sample(self):
+        config = replace(load_config(self.config), profile=None, backend="app-server",
+                         max_output_chars_per_sample=1100, early_stop_probability=0.0)
+        reference = Path(__file__).resolve().parents[2] / "data/gpt_reference.jsonl"
+        with reference.open() as stream:
+            rows = (json.loads(line) for line in stream)
+            row = next(row for row in rows if row["source"] == config.model and row["strict_valid"])
+        detector = Detector()
+        numbers = re.sub(r"\d+\Z", "", row["text"][:1100])
+        outputs = [ProbeOutput("17, ", True, 1101), ProbeOutput(numbers, True, 1103)]
+        config.workdir.mkdir()
+        prepare_database(config.database)
+        with patch("canary.monitor.run_probe", side_effect=outputs):
+            code = asyncio.run(check(config, detector))
+        self.assertIn(code, (0, 1))
+        with closing(sqlite3.connect(config.database)) as db:
+            [(attempts, score, error)] = db.execute("SELECT attempts, score, error FROM checks").fetchall()
+        self.assertIsNone(error)
+        short, usable = json.loads(attempts)
+        self.assertTrue(short["truncated"] and usable["truncated"])
+        self.assertFalse(short["accepted"])
+        self.assertTrue(usable["accepted"])
+        self.assertEqual(usable["kept_chars"], len(numbers))
+        result = json.loads(score)
+        self.assertEqual(result["sample_count"], 1)
+        self.assertTrue(result["threshold_confirmed"])
+
+        with patch("canary.monitor.run_probe", return_value=outputs[0]):
+            self.assertEqual(asyncio.run(check(replace(config, max_samples=1), detector)), 1)
+        with closing(sqlite3.connect(config.database)) as db:
+            attempts, score, error = db.execute(
+                "SELECT attempts, score, error FROM checks ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        self.assertIsNone(error)
+        self.assertEqual(len(json.loads(attempts)), 2)
+        self.assertEqual(json.loads(score)["reason"], "insufficient_samples")
 
     def test_notification_config_defaults_and_invalid_subscription(self):
         self.assertEqual(load_config(self.config).notifications, ())

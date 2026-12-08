@@ -6,19 +6,12 @@ import signal
 from contextlib import suppress
 from pathlib import Path
 
+from .app_server import run_app_server
 from .cpr import CprRound
+from .probe import InvalidSample, ProbeError, ProbeOutput, diagnostic
 
 
 _CPR_PROBE_ENV = "CANARY_CPR_PROBE_API_KEY"
-_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-
-
-class ProbeError(RuntimeError):
-    """Codex failed to produce a usable probe response."""
-
-
-class InvalidSample(ProbeError):
-    """The response was unsuitable for scoring. Try a fresh challenge."""
 
 
 async def run_probe(
@@ -31,16 +24,27 @@ async def run_probe(
     profile: str | None,
     timeout_seconds: int,
     cpr: CprRound | None = None,
-) -> str:
-    command = [
-        "codex", "exec", "--ephemeral", "--json", "--skip-git-repo-check",
-        "--model", model, "--sandbox", "read-only",
+    backend: str = "exec",
+    max_output_chars_per_sample: int | None = None,
+) -> ProbeOutput:
+    if backend == "app-server":
+        if profile is not None:
+            raise ProbeError("Configure app-server through its dedicated CODEX_HOME/config.toml")
+        command = ["codex", "app-server", "--stdio"]
+    elif backend == "exec":
+        if max_output_chars_per_sample is not None:
+            raise ProbeError("max_output_chars_per_sample requires the app-server backend")
+        command = ["codex", "exec", "--ephemeral", "--json", "--skip-git-repo-check",
+                   "--model", model, "--sandbox", "read-only"]
+    else:
+        raise ProbeError(f"Unknown Codex backend: {backend}")
+    command.extend([
         "--config", f"model_reasoning_effort={json.dumps(effort)}",
         "--config", 'web_search="disabled"',
         "--disable", "shell_tool", "--disable", "view_image",
         "--disable", "multi_agent", "--disable", "multi_agent_v2",
         "--disable", "apps", "--disable", "hooks",
-    ]
+    ])
     try:
         prompt_bytes = prompt.encode("utf-8")
     except UnicodeError as exc:
@@ -73,6 +77,12 @@ async def run_probe(
                 "--enable", "api_key_model_discovery",
             ])
             env[_CPR_PROBE_ENV] = cpr.probe_api_key
+        if backend == "app-server":
+            return await run_app_server(
+                command=command, env=env, cwd=cwd, prompt=prompt, model=model, effort=effort,
+                provider_name=cpr.config.provider_name if cpr else None,
+                max_output_chars=max_output_chars_per_sample, timeout_seconds=timeout_seconds,
+            )
         process = await asyncio.create_subprocess_exec(
             *command,
             "-",
@@ -86,7 +96,7 @@ async def run_probe(
     except OSError as exc:
         raise ProbeError(f"Could not start Codex ({exc.strerror})") from exc
     except ValueError as exc:
-        raise _diagnostic("Could not start Codex", str(exc)) from exc
+        raise diagnostic("Could not start Codex", str(exc)) from exc
 
     communicate = asyncio.create_task(process.communicate(prompt_bytes))
     try:
@@ -103,15 +113,7 @@ async def run_probe(
             raise ProbeError(f"Codex timed out after {timeout_seconds}s") from exc
         raise
 
-    return _final_message(stdout, stderr, process.returncode)
-
-
-def _diagnostic(summary: str, detail: str | None) -> ProbeError:
-    if detail:
-        detail = _ANSI_ESCAPE.sub("", detail)
-        detail = "".join(char for char in detail if char.isprintable() or char.isspace())
-        detail = " ".join(detail.split())
-    return ProbeError(f"{summary} ({detail})" if detail else summary)
+    return ProbeOutput(_final_message(stdout, stderr, process.returncode))
 
 
 def _event_message(event: object) -> str | None:
@@ -151,7 +153,7 @@ def _final_message(stdout: bytes, stderr: bytes, returncode: int | None) -> str:
                 turn_completed = True
             case "turn.failed":
                 detail = _event_message(event.get("error")) or reported_error
-                raise _diagnostic("Codex turn failed", detail)
+                raise diagnostic("Codex turn failed", detail)
             case "error":
                 reported_error = _event_message(event) or reported_error or ""
             case "item.started" | "item.updated" | "item.completed":
@@ -175,11 +177,11 @@ def _final_message(stdout: bytes, stderr: bytes, returncode: int | None) -> str:
 
     if returncode != 0:
         detail = reported_error or stderr.decode("utf-8", errors="replace")
-        raise _diagnostic(f"Codex exited with status {returncode}", detail)
+        raise diagnostic(f"Codex exited with status {returncode}", detail)
     if not turn_completed:
-        raise _diagnostic("Codex did not complete the probe turn", reported_error)
+        raise diagnostic("Codex did not complete the probe turn", reported_error)
     if unsupported_item:
         raise InvalidSample("Codex emitted a tool or unsupported item during the probe")
     if final_message is None or not final_message.strip():
-        raise _diagnostic("Codex did not return a final message", reported_error)
+        raise diagnostic("Codex did not return a final message", reported_error)
     return final_message
