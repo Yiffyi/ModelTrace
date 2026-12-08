@@ -13,6 +13,7 @@ timeout_seconds = 300
 # Default backend is "exec". Use "app-server" to stream and limit visible output.
 # backend = "app-server"
 # max_output_chars_per_sample = 1800  # Optional with "app-server"; counts Unicode characters.
+# app_server_trace_dir = "logs/app-server"  # Each sample gets a directory with raw stdin, stdout, and stderr files.
 
 # Maximum samples per check. With no early-stop threshold, sample to this limit.
 max_samples = 3

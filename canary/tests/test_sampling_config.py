@@ -57,6 +57,7 @@ class ConfigTest(unittest.TestCase):
         config = self.load()
         self.assertEqual(config.backend, "exec")
         self.assertIsNone(config.max_output_chars_per_sample)
+        self.assertIsNone(config.app_server_trace_dir)
         with self.assertRaisesRegex(ConfigError, "'backend' must be 'exec' or 'app-server'"):
             self.load('backend = "stdio"\n')
 
@@ -76,6 +77,16 @@ class ConfigTest(unittest.TestCase):
                 self.assertRaisesRegex(ConfigError, "max_output_chars_per_sample.*positive integer"),
             ):
                 self.load(f'backend = "app-server"\nmax_output_chars_per_sample = {value}\n')
+
+    def test_trace_directory_resolves_relative_to_config(self):
+        config = self.load('backend = "app-server"\napp_server_trace_dir = "logs/app-server"\n')
+        self.assertEqual(config.app_server_trace_dir, self.path.parent / "logs/app-server")
+
+    def test_trace_directory_requires_app_server_and_a_path(self):
+        with self.assertRaisesRegex(ConfigError, "app_server_trace_dir.*requires backend"):
+            self.load('app_server_trace_dir = "logs/app-server"\n')
+        with self.assertRaisesRegex(ConfigError, "app_server_trace_dir.*non-empty string"):
+            self.load('backend = "app-server"\napp_server_trace_dir = ""\n')
 
     def test_profile_uses_exec_backend(self):
         self.assertEqual(self.load('profile = "probe"\n').profile, "probe")

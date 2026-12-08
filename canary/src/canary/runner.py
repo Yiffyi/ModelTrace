@@ -26,6 +26,7 @@ async def run_probe(
     cpr: CprRound | None = None,
     backend: str = "exec",
     max_output_chars_per_sample: int | None = None,
+    trace_dir: Path | None = None,
 ) -> ProbeOutput:
     if backend == "app-server":
         if profile is not None:
@@ -82,6 +83,7 @@ async def run_probe(
                 command=command, env=env, cwd=cwd, prompt=prompt, model=model, effort=effort,
                 provider_name=cpr.config.provider_name if cpr else None,
                 max_output_chars=max_output_chars_per_sample, timeout_seconds=timeout_seconds,
+                trace_dir=trace_dir,
             )
         process = await asyncio.create_subprocess_exec(
             *command,
@@ -103,17 +105,23 @@ async def run_probe(
         async with asyncio.timeout(timeout_seconds):
             stdout, stderr = await asyncio.shield(communicate)
     except (TimeoutError, asyncio.CancelledError) as exc:
+        killed_status = None
         with suppress(ProcessLookupError):
             if use_process_group:
+                running = process.returncode is None
                 os.killpg(process.pid, signal.SIGKILL)
+                if running:
+                    killed_status = -signal.SIGKILL
             elif process.returncode is None:
                 process.kill()
-        await asyncio.shield(communicate)
-        if isinstance(exc, TimeoutError):
-            raise ProbeError(f"Codex timed out after {timeout_seconds}s") from exc
-        raise
+                killed_status = 1
+        stdout, stderr = await asyncio.shield(communicate)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        returncode = 0 if process.returncode == killed_status else process.returncode
+        return _probe_output(stdout, stderr, returncode, timed_out=True)
 
-    return ProbeOutput(_final_message(stdout, stderr, process.returncode))
+    return _probe_output(stdout, stderr, process.returncode)
 
 
 def _event_message(event: object) -> str | None:
@@ -121,17 +129,21 @@ def _event_message(event: object) -> str | None:
     return message if isinstance(message, str) else None
 
 
-def _final_message(stdout: bytes, stderr: bytes, returncode: int | None) -> str:
+def _probe_output(stdout: bytes, stderr: bytes, returncode: int | None, *, timed_out: bool = False) -> ProbeOutput:
     thread_started = turn_started = turn_completed = False
     unsupported_item = False
     final_message = None
     reported_error = None
-    for line_number, line in enumerate(stdout.splitlines(), start=1):
+    received_chars = 0
+    lines = stdout.split(b"\n")
+    for line_number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         try:
             event = json.loads(line)
         except (ValueError, RecursionError) as exc:
+            if timed_out and line_number == len(lines) and isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+                break
             raise ProbeError(f"Invalid Codex JSONL on line {line_number}") from exc
         if not isinstance(event, dict):
             raise ProbeError(f"Invalid Codex event on line {line_number}")
@@ -169,19 +181,24 @@ def _final_message(stdout: bytes, stderr: bytes, returncode: int | None) -> str:
                 if item_type not in ("agent_message", "reasoning"):
                     unsupported_item = True
                 if item_type == "agent_message" and event_type == "item.completed":
-                    final_message = item.get("text")
-                    if not isinstance(final_message, str):
+                    message = item.get("text")
+                    if not isinstance(message, str):
                         raise ProbeError(f"Invalid Codex message on line {line_number}")
+                    received_chars += len(message)
+                    if item.get("phase") != "commentary":
+                        final_message = message
             case _:
                 raise ProbeError(f"Unsupported Codex event on line {line_number}")
 
     if returncode != 0:
         detail = reported_error or stderr.decode("utf-8", errors="replace")
         raise diagnostic(f"Codex exited with status {returncode}", detail)
-    if not turn_completed:
+    if not turn_completed and not timed_out:
         raise diagnostic("Codex did not complete the probe turn", reported_error)
     if unsupported_item:
         raise InvalidSample("Codex emitted a tool or unsupported item during the probe")
+    if timed_out:
+        return ProbeOutput(final_message or "", truncated=True, received_chars=received_chars, timed_out=True)
     if final_message is None or not final_message.strip():
         raise diagnostic("Codex did not return a final message", reported_error)
-    return final_message
+    return ProbeOutput(final_message)

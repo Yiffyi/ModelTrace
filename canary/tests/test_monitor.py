@@ -210,7 +210,7 @@ class MonitorTest(unittest.TestCase):
             row = next(row for row in rows if row["source"] == config.model and row["strict_valid"])
         detector = Detector()
         numbers = re.sub(r"\d+\Z", "", row["text"][:1100])
-        outputs = [ProbeOutput("17, ", True, 1101), ProbeOutput(numbers, True, 1103)]
+        outputs = [ProbeOutput("17, ", True, 1101), ProbeOutput(numbers, True, 1103, timed_out=True)]
         config.workdir.mkdir()
         prepare_database(config.database)
         with patch("canary.monitor.run_probe", side_effect=outputs):
@@ -221,6 +221,7 @@ class MonitorTest(unittest.TestCase):
         self.assertIsNone(error)
         short, usable = json.loads(attempts)
         self.assertTrue(short["truncated"] and usable["truncated"])
+        self.assertTrue(usable["timed_out"])
         self.assertFalse(short["accepted"])
         self.assertTrue(usable["accepted"])
         self.assertEqual(usable["kept_chars"], len(numbers))
@@ -228,7 +229,7 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(result["sample_count"], 1)
         self.assertTrue(result["threshold_confirmed"])
 
-        with patch("canary.monitor.run_probe", return_value=outputs[0]):
+        with patch("canary.monitor.run_probe", return_value=ProbeOutput("", True, 0, timed_out=True)):
             self.assertEqual(asyncio.run(check(replace(config, max_samples=1), detector)), 1)
         with closing(sqlite3.connect(config.database)) as db:
             attempts, score, error = db.execute(

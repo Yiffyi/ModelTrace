@@ -18,6 +18,7 @@ class ProbeOutput:
     text: str
     truncated: bool = False
     received_chars: int | None = None
+    timed_out: bool = False
 
 
 def diagnostic(summary: str, detail: str | None) -> ProbeError:

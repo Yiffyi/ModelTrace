@@ -60,6 +60,10 @@ async def valid_samples(
     packets = (detector.generate_challenges(min(3, budget - start)) for start in range(0, budget, 3))
     for challenge in chain.from_iterable(packets):
         attempt = {"id": challenge["id"], "expected_count": challenge["expected_count"], "backend": config.backend}
+        trace_dir = None
+        if config.app_server_trace_dir is not None:
+            trace_dir = config.app_server_trace_dir / f"{utc_now():%Y%m%dT%H%M%S%fZ}-{challenge['id']}"
+            attempt["trace_dir"] = str(trace_dir)
         if config.max_output_chars_per_sample is not None:
             attempt["max_output_chars_per_sample"] = config.max_output_chars_per_sample
         attempts.append(attempt)
@@ -69,6 +73,7 @@ async def valid_samples(
                 model=config.model, effort=config.effort, profile=config.profile,
                 timeout_seconds=config.timeout_seconds, cpr=route, backend=config.backend,
                 max_output_chars_per_sample=config.max_output_chars_per_sample,
+                trace_dir=trace_dir,
             )
         except InvalidSample as exc:
             attempt.update(accepted=False, error=str(exc))
@@ -78,11 +83,14 @@ async def valid_samples(
             raise
         if output.received_chars is not None:
             attempt.update(received_chars=output.received_chars, kept_chars=len(output.text), truncated=output.truncated)
+        if output.timed_out:
+            attempt["timed_out"] = True
         validation = detector.validate_sample(output.text, challenge["expected_count"])
         attempt.update(validation)
         if output.truncated:
-            logger.info("采样达到字符上限 {} · 保留 {} 字符 · 完整数字 {}/{}（最低要求）",
-                        config.max_output_chars_per_sample, len(output.text),
+            limit = (f"超时 {config.timeout_seconds}s" if output.timed_out
+                     else f"达到字符上限 {config.max_output_chars_per_sample}")
+            logger.info("采样{} · 保留 {} 字符 · 完整数字 {}/{}（最低要求）", limit, len(output.text),
                         validation["parsed_numbers"], validation["minimum_numbers"])
         if validation["accepted"]:
             yield {"text": output.text, "expected_count": challenge["expected_count"]}

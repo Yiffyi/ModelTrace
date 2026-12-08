@@ -132,6 +132,7 @@ class Config:
     profile: str | None = None
     backend: str = "exec"
     max_output_chars_per_sample: int | None = None
+    app_server_trace_dir: Path | None = None
     cron: str = "0 */6 * * *"
     timezone: ZoneInfo = ZoneInfo("UTC")
     timeout_seconds: int = 300
@@ -213,6 +214,11 @@ def load_config(path: Path) -> Config:
         if backend != "app-server":
             raise ConfigError(f"{path}: 'max_output_chars_per_sample' requires backend = 'app-server'")
         max_output_chars_per_sample = positive_integer("max_output_chars_per_sample")
+    app_server_trace_dir = None
+    if "app_server_trace_dir" in values:
+        if backend != "app-server":
+            raise ConfigError(f"{path}: 'app_server_trace_dir' requires backend = 'app-server'")
+        app_server_trace_dir = location("app_server_trace_dir")
 
     schedule = string("cron", Config.cron)
     timezone = Config.timezone
@@ -262,6 +268,7 @@ def load_config(path: Path) -> Config:
         profile=profile,
         backend=backend,
         max_output_chars_per_sample=max_output_chars_per_sample,
+        app_server_trace_dir=app_server_trace_dir,
         cron=schedule,
         timezone=timezone,
         timeout_seconds=positive_integer("timeout_seconds", Config.timeout_seconds),

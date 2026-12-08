@@ -16,7 +16,9 @@ CODEX_HOME="$HOME/.codex-canary" codex login
 
 编辑复制的 `canary.toml`，将 `model` 和 `effort` 设为要巡检的模型及推理强度。Canary 用 `model` 与库中型号比对。专用 Codex 目录可放置 `config.toml` 来配置 provider。使用 `exec` 后端时，可设置 `profile = "probe"` 选择 `$CODEX_HOME/probe.config.toml`。使用 App Server 后端时，将 Codex 设置放在专用 `$CODEX_HOME/config.toml`，并省略 `profile`。Canary 将模型和推理强度作为每次执行的显式参数。使用自定义 provider 时，在 daemon 环境中提供该 provider 所需的认证。
 
-`timeout_seconds` 控制单次 Codex 调用时限，默认 300 秒。`workdir` 是探针使用的工作目录，建议选择工作项目之外的空目录，以便控制加载的项目指令。`database` 指定 SQLite 历史文件。相对路径都按 Canary 配置文件所在目录解析。完整字段见 [配置样例](canary.example.toml)。
+`timeout_seconds` 控制单次 Codex 调用时限，默认 300 秒。到达时限时，Canary 将已收到的回复作为截断样本进行校验。完整数字足够时照常参与检测和提前结束判断，数字不足或回复为空时按现有采样预算补采。App Server 可保留流式回复中的完整数字，exec 可保留已经输出的回复事件。SQLite 采样记录用 `timed_out = true` 标记超时。
+
+`workdir` 是探针使用的工作目录，建议选择工作项目之外的空目录，以便控制加载的项目指令。`database` 指定 SQLite 历史文件。相对路径都按 Canary 配置文件所在目录解析。完整字段见 [配置样例](canary.example.toml)。
 
 ### 定时巡检
 
@@ -92,6 +94,19 @@ App Server 为每条挑战开启独立临时会话。上限按 Unicode 字符计
 
 建议从 1,800 字符起步，给常规样本留足空间。截断后的数字达到原挑战的校验门槛时，样本仍参与累计评分和提前结束判断。数字不足时按常规样本补采，用尽尝试次数后按有效样本不足判为漂移。检测记录保存是否截断、收到的字符数和实际保留的字符数。
 
+### 记录 App Server 原始交互
+
+排查上游错误时，在 `canary.toml` 顶层加入以下配置。
+
+```toml
+backend = "app-server"
+app_server_trace_dir = "logs/app-server"
+```
+
+每次采样在该路径下创建一个独立子目录，其中的 `stdin`、`stdout`、`stderr` 分别保存 Canary 发出的请求和回复、App Server 的协议输出和标准错误。三个文件都按原始字节写入，保留换行和非 UTF-8 内容。没有数据的流对应空文件。
+
+相对路径按配置文件所在目录解析。可以从运行日志或 SQLite 检测记录的 `attempts[].trace_dir` 找到对应采样。记录可能含提示词、路径或上游返回的敏感内容。POSIX 系统上新建的记录文件仅供当前用户读写。
+
 ## 运行
 
 ```sh
@@ -114,7 +129,7 @@ SQLite 的 `checks` 表每行保存一次检测结果。CPR 单账号记录同�
 | --- | --- |
 | `match` | 累计评分的第一候选与预期模型相符，或符合 `accepted_model_pattern`。 |
 | `mismatch` | 第一候选未通过型号判定，或补采耗尽后有效样本不足。均判为漂移，记录中附原因。 |
-| `error` | Codex 执行失败、超时或 CPR 操作失败，记录中附故障详情。 |
+| `error` | Codex 执行失败或 CPR 操作失败，记录中附故障详情。 |
 
 `check` 遇到漂移返回 1，遇到配置、执行、CPR 或存储故障返回 2，其他情况返回 0。`run` 遇到单轮采样错误会记录诊断，在下一周期继续。这里检测的信号是数字输出分布的变化，实际任务能力需要另行评测。
 

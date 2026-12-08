@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .app_server_trace import RecordIO, open_trace
 from .probe import InvalidSample, ProbeError, ProbeOutput, diagnostic
 
 
@@ -23,9 +24,10 @@ def _message(value: object) -> str | None:
 
 
 class _Connection:
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, record: RecordIO | None = None) -> None:
         self.reader = reader
         self.writer = writer
+        self.record = record
 
     async def send(self, method: str, params: dict[str, Any], request_id: int | None = None) -> None:
         packet: dict[str, Any] = {"method": method, "params": params}
@@ -34,15 +36,26 @@ class _Connection:
         await self.write(packet)
 
     async def write(self, packet: dict[str, Any]) -> None:
-        self.writer.write((json.dumps(packet) + "\n").encode("utf-8"))
+        data = (json.dumps(packet) + "\n").encode("utf-8")
+        self.writer.write(data)
+        if self.record is not None:
+            self.record("stdin", data)
         await self.writer.drain()
 
     async def read(self) -> dict[str, Any]:
         while True:
             try:
-                line = await self.reader.readline()
-                if not line:
-                    raise ProbeError("Codex app-server closed stdout before completing the probe")
+                line = await self.reader.readuntil(b"\n")
+            except asyncio.LimitOverrunError as exc:
+                # readuntil leaves the oversized frame buffered for the shutdown drain.
+                raise ProbeError("Codex app-server JSONL message exceeds the read limit") from exc
+            except asyncio.IncompleteReadError as exc:
+                line = exc.partial
+            if not line:
+                raise ProbeError("Codex app-server closed stdout before completing the probe")
+            if self.record is not None:
+                self.record("stdout", line)
+            try:
                 packet = json.loads(line)
             except (ValueError, RecursionError) as exc:
                 raise ProbeError("Invalid Codex app-server JSONL message") from exc
@@ -135,32 +148,33 @@ class _Output:
     def hit_limit(self) -> bool:
         return self.limit is not None and self.received_chars >= self.limit
 
-    def finish(self, status: object, interrupt_requested: bool) -> ProbeOutput:
-        if status != "completed" and not (status == "interrupted" and interrupt_requested):
-            raise ProbeError(f"Unexpected Codex app-server turn status {status!r}")
+    def finish(self, *, interrupted: bool = False, timed_out: bool = False) -> ProbeOutput:
         if self.unsupported_item:
             raise InvalidSample("Codex app-server emitted a tool or unsupported item during the probe")
         last_final = next((item for item in reversed(self.messages.values()) if item.final), None)
         text = "".join(last_final.parts) if last_final is not None else ""
-        full_answer = last_final is not None and last_final.complete and bool(text.strip())
-        truncated = status == "interrupted" or (
+        full_answer = (
+            last_final is not None and last_final.complete and len(text) == last_final.chars and bool(text.strip())
+        )
+        truncated = interrupted or timed_out or (
             self.hit_limit() and (self.received_chars != self.limit or not full_answer)
         )
         if truncated:
-            text = _TRAILING_DIGITS.sub("", text)
+            # A complete final item may arrive before the turn completion or the deadline.
+            if not (timed_out and full_answer):
+                text = _TRAILING_DIGITS.sub("", text)
         elif not text.strip():
             raise ProbeError("Codex app-server did not return a final message")
-        return ProbeOutput(text, truncated=truncated, received_chars=self.received_chars)
+        return ProbeOutput(text, truncated=truncated, received_chars=self.received_chars, timed_out=timed_out)
 
 
 async def _run_turn(
-    connection: _Connection, thread_id: str, prompt: str, model: str, effort: str, max_output_chars: int | None,
+    connection: _Connection, thread_id: str, prompt: str, model: str, effort: str, output: _Output,
 ) -> ProbeOutput:
     await connection.send("turn/start", {
         "threadId": thread_id, "model": model, "effort": effort,
         "input": [{"type": "text", "text": prompt}],
     }, _TURN_START_ID)
-    output = _Output(max_output_chars)
     turn_id = None
     interrupt_requested = False
     interrupt_error = None
@@ -199,7 +213,9 @@ async def _run_turn(
                 raise diagnostic("Codex app-server turn failed", _message(turn.get("error")) or reported_error)
             if status == "interrupted" and interrupt_error:
                 raise diagnostic("Codex app-server rejected the interrupt request", interrupt_error)
-            return output.finish(status, interrupt_requested)
+            if status != "completed" and not (status == "interrupted" and interrupt_requested):
+                raise ProbeError(f"Unexpected Codex app-server turn status {status!r}")
+            return output.finish(interrupted=status == "interrupted")
         if params.get("turnId") != turn_id:
             continue
 
@@ -215,10 +231,15 @@ async def _run_turn(
             interrupt_requested = True
 
 
-async def _drain(reader: asyncio.StreamReader, tail: bytearray) -> None:
+async def _drain(
+    reader: asyncio.StreamReader, stream: str, record: RecordIO | None, tail: bytearray | None = None,
+) -> None:
     while chunk := await reader.read(4096):
-        tail.extend(chunk)
-        del tail[:-8192]
+        if record is not None:
+            record(stream, chunk)
+        if tail is not None:
+            tail.extend(chunk)
+            del tail[:-8192]
 
 
 async def _close(
@@ -226,7 +247,7 @@ async def _close(
 ) -> int | None:
     connection.writer.close()
     # Process.wait can wait for pipe EOF. Keep reading after the last turn event.
-    stdout_task = asyncio.create_task(_drain(connection.reader, bytearray()))
+    stdout_task = asyncio.create_task(_drain(connection.reader, "stdout", connection.record))
     try:
         if graceful:
             try:
@@ -248,22 +269,33 @@ async def _close(
 
 async def run_app_server(
     command: list[str], env: dict[str, str], cwd: Path, prompt: str, model: str, effort: str,
-    provider_name: str | None, max_output_chars: int | None, timeout_seconds: int,
+    provider_name: str | None, max_output_chars: int | None, timeout_seconds: int, trace_dir: Path | None = None,
 ) -> ProbeOutput:
     """Run an independent Codex app-server process and ephemeral probe turn."""
-    try:
-        process = await asyncio.create_subprocess_exec(
-            *command, env=env, cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, start_new_session=os.name == "posix", limit=2**22,
+    with open_trace(trace_dir) as record:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *command, env=env, cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, start_new_session=os.name == "posix", limit=2**22,
+            )
+        except (OSError, ValueError) as exc:
+            raise diagnostic("Could not start Codex app-server", str(exc)) from exc
+        return await _exchange(
+            process, record, cwd, prompt, model, effort, provider_name, max_output_chars, timeout_seconds,
         )
-    except (OSError, ValueError) as exc:
-        raise diagnostic("Could not start Codex app-server", str(exc)) from exc
+
+
+async def _exchange(
+    process: asyncio.subprocess.Process, record: RecordIO | None, cwd: Path, prompt: str, model: str, effort: str,
+    provider_name: str | None, max_output_chars: int | None, timeout_seconds: int,
+) -> ProbeOutput:
     assert process.stdin is not None and process.stdout is not None and process.stderr is not None
-    connection = _Connection(process.stdout, process.stdin)
+    connection = _Connection(process.stdout, process.stdin, record)
     stderr = bytearray()
-    stderr_task = asyncio.create_task(_drain(process.stderr, stderr))
+    stderr_task = asyncio.create_task(_drain(process.stderr, "stderr", record, stderr))
     failure = None
     output = None
+    partial = _Output(max_output_chars)
     try:
         async with asyncio.timeout(timeout_seconds):
             await connection.call("initialize", {"clientInfo": {"name": "canary", "version": "0.1.0"}}, 1)
@@ -274,10 +306,9 @@ async def run_app_server(
                 params["modelProvider"] = provider_name
             thread = await connection.call("thread/start", params, 2)
             thread_id = _identifier(thread.get("thread"), "thread")
-            output = await _run_turn(connection, thread_id, prompt, model, effort, max_output_chars)
-    except TimeoutError as exc:
-        failure = ProbeError(f"Codex app-server timed out after {timeout_seconds}s")
-        failure.__cause__ = exc
+            output = await _run_turn(connection, thread_id, prompt, model, effort, partial)
+    except TimeoutError:
+        return partial.finish(timed_out=True)
     except InvalidSample:
         raise
     except (ProbeError, OSError) as exc:
