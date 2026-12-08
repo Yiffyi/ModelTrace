@@ -27,11 +27,12 @@ from typer.testing import CliRunner
 
 from canary.cli import app
 from canary.config import ConfigError, CprConfig, load_config
-from canary.cpr import CprAccount, CprError, CprRound, transferred_group_ids
+from canary.cpr import CprAccount, CprRound, transferred_group_ids
 from canary.detection import Detector
-from canary.events import BatchResult, CheckEvent, EventType
-from canary.monitor import check, finish_check, monitor, route_account_result, score_samples
-from canary.probe import ProbeOutput
+from canary.events import EventType, format_message
+from canary.monitor import check, finish_check, monitor, route_account_result, sample_account, score_samples
+from canary.probe import ProbeOutput, ProbeRuleMatch
+from canary.rules import RuleDecision
 from canary.storage import prepare_database, record_check
 
 
@@ -105,30 +106,61 @@ class MonitorTest(unittest.TestCase):
                              probe_group_name="P", target_group_name="T", drift_group_name="D")
         route = CprRound(settings, "probe", "target", "test", "drift")
         account = CprAccount("account", "test@example.com", "normal")
-        batch = BatchResult(1, None, None, account)
+        config = replace(load_config(self.config), backend="app-server", profile=None, max_samples=1,
+                         rules=("fingerprint_drift", "upstream_overloaded"))
+        prepare_database(config.database)
+        detector = Detector()
         groups = ["other", "target", "probe"]
 
         async def move(account_id, source, destination):
             self.assertEqual(account_id, account.id)
             groups[:] = transferred_group_ids(groups, source, destination)
 
-        def handle(source, kind):
-            event = CheckEvent(kind, "expected", batch)
-            return asyncio.run(route_account_result(route, source, account, event, move))
+        def handle(source, probe, settings=config):
+            with patch("canary.monitor.run_probe", side_effect=probe if isinstance(probe, Exception) else None,
+                       return_value=probe):
+                event = asyncio.run(sample_account(settings, detector, None, route=route,
+                                                   account=account, recovery=source == "drift"))
+            return asyncio.run(route_account_result(route, source, account, event, move, config.database))
 
-        self.assertEqual(handle("target", EventType.DRIFT_CONFIRMED).kind, EventType.DRIFT_CONFIRMED)
+        insufficient = ProbeOutput("")
+        disabled = handle("target", insufficient, replace(config, rules=()))
+        self.assertEqual(disabled.kind, EventType.DRIFT_CONFIRMED)
+        self.assertIsNone(disabled.batch.action)
+        self.assertIn("target", groups)
+
+        evidence = {"error": {"additionalDetails": "Our servers are currently overloaded"}, "willRetry": True}
+        overloaded = ProbeRuleMatch(RuleDecision("upstream_overloaded", "上游服务过载", "move_to_drift"), evidence)
+        isolated = handle("target", overloaded)
+        self.assertEqual(isolated.kind, EventType.CHECK_FAILED)
         self.assertEqual(groups, ["other", "probe", "drift"])
-        for result in (EventType.DRIFT_CONFIRMED, EventType.CHECK_FAILED):
-            self.assertIsNone(handle("drift", result))
+        self.assertIn("已移至分组 D", format_message(isolated)[1])
+        with closing(sqlite3.connect(config.database)) as db:
+            rule, attempt, status, attempts = db.execute("""
+                SELECT rule_id, attempt_id, status, attempts FROM check_actions
+                JOIN checks ON checks.id = check_actions.check_id WHERE checks.id = ?
+            """, (isolated.batch.id,)).fetchone()
+        [first] = json.loads(attempts)
+        self.assertEqual((rule, attempt, status), ("upstream_overloaded", first["id"], "succeeded"))
+        self.assertEqual(first["rule_evidence"], evidence)
+        for probe in (insufficient, overloaded):
+            self.assertEqual(handle("drift", probe).batch.action.status, "skipped")
             self.assertEqual(groups, ["other", "probe", "drift"])
 
+        reference = Path(__file__).resolve().parents[2] / "data/gpt_reference.jsonl"
+        with reference.open() as stream:
+            rows = (json.loads(line) for line in stream)
+            answer = ProbeOutput(next(row["text"] for row in rows if row["source"] == config.model and row["strict_valid"]))
         groups.extend(["target", "added-since-drift"])
-        recovered = handle("drift", EventType.MATCHED)
+        recovered = handle("drift", answer)
         self.assertEqual(recovered.kind, EventType.RECOVERED)
         self.assertEqual(recovered.target_group_name, "T")
         self.assertEqual(groups, ["other", "probe", "target", "added-since-drift"])
-        with self.assertRaises(CprError):
-            handle("drift", EventType.MATCHED)
+        failed = handle("drift", answer)
+        self.assertEqual(failed.kind, EventType.MATCHED)
+        self.assertEqual(failed.batch.action.status, "failed")
+        self.assertEqual(handle("target", insufficient).batch.action.status, "succeeded")
+        self.assertEqual(groups, ["other", "probe", "added-since-drift", "drift"])
 
     def test_cumulative_detection_with_exact_and_regex_matching(self):
         detector = Detector()

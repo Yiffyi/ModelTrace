@@ -47,6 +47,33 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "unknown configuration fields: 'interval_seconds'"):
             self.load("interval_seconds = 60\n")
 
+    def test_rules_default_to_fingerprint_drift(self):
+        self.assertEqual(self.load().rules, ("fingerprint_drift",))
+        self.assertEqual(self.load("[rules]\n").rules, ("fingerprint_drift",))
+
+    def test_explicit_rules_replace_the_default_in_configured_order(self):
+        self.assertEqual(
+            self.load('[rules]\nenabled = ["upstream_overloaded"]\n').rules,
+            ("upstream_overloaded",),
+        )
+        self.assertEqual(
+            self.load('[rules]\nenabled = ["upstream_overloaded", "fingerprint_drift"]\n').rules,
+            ("upstream_overloaded", "fingerprint_drift"),
+        )
+        self.assertEqual(self.load("[rules]\nenabled = []\n").rules, ())
+
+    def test_invalid_rules_name_the_setting(self):
+        for settings, message in (
+            ('rules = ["fingerprint_drift"]', "expected a \\[rules\\] table"),
+            ('[rules]\nunknown = []', "unknown fields.*unknown"),
+            ('[rules]\nenabled = "fingerprint_drift"', "enabled must be an array"),
+            ('[rules]\nenabled = [true]', "enabled must be an array"),
+            ('[rules]\nenabled = ["unknown"]', "enabled contains unknown rule IDs.*unknown"),
+            ('[rules]\nenabled = ["fingerprint_drift", "fingerprint_drift"]', "duplicate rule IDs"),
+        ):
+            with self.subTest(settings=settings), self.assertRaisesRegex(ConfigError, message):
+                self.load(settings)
+
     def test_sampling_settings_default_to_three_samples_without_early_stop(self):
         config = self.load()
         self.assertEqual(config.max_samples, 3)

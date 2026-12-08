@@ -5,17 +5,19 @@ from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import chain
+from pathlib import Path
 
 from loguru import logger
 
 from .config import Config, next_run_time
 from .cpr import CprAccount, CprClient, CprError, CprRound
 from .detection import DetectionResult, Detector, Sample
-from .events import CheckEvent, EventType, RoundFailure, RoundSummary, build_event
+from .events import CheckAction, CheckEvent, EventType, RoundFailure, RoundSummary, build_event
 from .notifiers import notify
-from .probe import InvalidSample, ProbeError
+from .probe import InvalidSample, ProbeError, ProbeRuleMatch
+from .rules import CheckScored, evaluate
 from .runner import run_probe
-from .storage import prepare_database, record_check
+from .storage import finish_action, prepare_database, record_check
 
 
 def utc_now() -> datetime:
@@ -73,11 +75,14 @@ async def valid_samples(
                 model=config.model, effort=config.effort, profile=config.profile,
                 timeout_seconds=config.timeout_seconds, cpr=route, backend=config.backend,
                 max_output_chars_per_sample=config.max_output_chars_per_sample,
-                trace_dir=trace_dir,
+                trace_dir=trace_dir, rules=config.rules,
             )
         except InvalidSample as exc:
             attempt.update(accepted=False, error=str(exc))
             continue
+        except ProbeRuleMatch as exc:
+            attempt.update(accepted=False, error=str(exc), rule_evidence=exc.evidence)
+            raise
         except ProbeError as exc:
             attempt.update(accepted=False, error=str(exc))
             raise
@@ -121,8 +126,9 @@ async def score_samples(config: Config, detector: Detector, source: AsyncIterabl
 def finish_check(
     config: Config, detector: Detector, version: str | None, started_at: str,
     attempts: list[dict], score: DetectionResult | None, error: str | None, account: CprAccount | None,
+    action: CheckAction | None = None,
 ) -> CheckEvent:
-    batch = record_check(config, detector, version, started_at, now(), attempts, score, error, account)
+    batch = record_check(config, detector, version, started_at, now(), attempts, score, error, account, action)
     event = build_event(config.model, batch, timezone=config.timezone)
     subject = f"{config.model} · {account.display_email}" if account else config.model
     if error:
@@ -140,18 +146,36 @@ def finish_check(
 
 async def sample_account(
     config: Config, detector: Detector, version: str | None, *,
-    route: CprRound | None = None, account: CprAccount | None = None,
+    route: CprRound | None = None, account: CprAccount | None = None, recovery: bool = False,
 ) -> CheckEvent:
     started_at = now()
     attempts = []
     error = None
     score = None
+    decision = None
+    attempt_id = None
     try:
         logger.info("开始采样 {} / {}", config.model, config.effort)
         score = await score_samples(config, detector, valid_samples(config, detector, attempts, route))
+        decision = evaluate(config.rules, CheckScored(score))
+    except ProbeRuleMatch as exc:
+        decision = exc.decision
+        error = str(exc)
+        attempt_id = attempts[-1]["id"]
     except ProbeError as exc:
         error = str(exc)
-    return finish_check(config, detector, version, started_at, attempts, score, error, account)
+
+    action = None
+    if decision:
+        action = CheckAction(decision.action, decision.reason, decision.rule_id, attempt_id)
+        logger.info("命中规则 {} · {}", decision.rule_id, decision.reason)
+        if route is None or route.drift_group_id is None:
+            action = replace(action, status="skipped", detail="未配置 CPR 漂移分组")
+        elif recovery:
+            action = replace(action, status="skipped", detail="账号已在漂移分组")
+    elif recovery and score and score["outcome"] == "match":
+        action = CheckAction("move_to_target", "账号恢复匹配")
+    return finish_check(config, detector, version, started_at, attempts, score, error, account, action)
 
 
 async def cpr_round_failure(
@@ -169,19 +193,32 @@ async def cpr_round_failure(
 
 async def route_account_result(
     route: CprRound, source_group_id: str, account: CprAccount, event: CheckEvent,
-    move: Callable[[str, str, str], Awaitable[None]],
-) -> CheckEvent | None:
-    if source_group_id == route.target_group_id:
-        if route.drift_group_id is not None and event.kind == EventType.DRIFT_CONFIRMED:
-            await move(account.id, source_group_id, route.drift_group_id)
-            logger.info("账号 {} 已移入漂移分组 {}", account.display_email, route.config.drift_group_name)
+    move: Callable[[str, str, str], Awaitable[None]], database: Path,
+) -> CheckEvent:
+    action = event.batch.action
+    if action is None or action.status != "pending":
         return event
-
-    if event.kind != EventType.MATCHED:
-        return None
-    await move(account.id, source_group_id, route.target_group_id)
-    logger.info("账号 {} 已移回待测分组 {}", account.display_email, route.config.target_group_name)
-    return replace(event, kind=EventType.RECOVERED, target_group_name=route.config.target_group_name)
+    if action.action == "move_to_drift":
+        destination = route.drift_group_id
+        name = route.config.drift_group_name
+        assert destination is not None
+    elif action.action == "move_to_target":
+        destination = route.target_group_id
+        name = route.config.target_group_name
+    else:
+        raise ValueError(f"Unknown check action {action.action!r}")
+    try:
+        await move(account.id, source_group_id, destination)
+    except CprError as exc:
+        action = replace(action, status="failed", detail=f"转至分组 {name} 失败 · {exc}")
+        logger.error("账号 {} · {}", account.display_email, action.detail)
+    else:
+        action = replace(action, status="succeeded", detail=f"已移至分组 {name}")
+        logger.info("账号 {} · {}", account.display_email, action.detail)
+        if action.action == "move_to_target":
+            event = replace(event, kind=EventType.RECOVERED, target_group_name=name)
+    finish_action(database, event.batch.id, action)
+    return replace(event, batch=replace(event.batch, action=action))
 
 
 async def inspect_cpr_group(
@@ -211,21 +248,17 @@ async def inspect_cpr_group(
             except CprError as exc:
                 event = finish_check(config, detector, version, switching_at, [], None, str(exc), account)
             else:
-                event = await sample_account(config, detector, version, route=route, account=account)
+                event = await sample_account(config, detector, version, route=route, account=account, recovery=recovery)
 
             summary.counts[event.kind] += 1
-            try:
-                notice = await route_account_result(route, source_group_id, account, event, client.move)
-            except CprError as exc:
-                message = f"从分组 {summary.target_group_name} 转组失败 · {exc}"
-                summary.errors.append(f"{account.display_email} · {message}")
-                failed = finish_check(config, detector, version, now(), [], None, message, account)
-                if not recovery:
-                    await notify(config.notifications, event)
-                    await notify(config.notifications, failed)
-            else:
-                if notice is not None:
-                    await notify(config.notifications, notice)
+            event = await route_account_result(route, source_group_id, account, event, client.move, config.database)
+            move_failed = event.batch.action is not None and event.batch.action.status == "failed"
+            if move_failed:
+                summary.errors.append(f"{account.display_email} · {event.batch.action.detail}")
+            if not recovery or event.kind == EventType.RECOVERED:
+                await notify(config.notifications, event)
+                if move_failed and event.kind != EventType.CHECK_FAILED:
+                    await notify(config.notifications, replace(event, kind=EventType.CHECK_FAILED))
     finally:
         try:
             await client.clear(route.probe_group_id)

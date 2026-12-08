@@ -81,7 +81,7 @@ class EventTest(unittest.TestCase):
         )
         event = replace(build_event("expected", batch), kind=EventType.RECOVERED, target_group_name="运营 [组]")
         title, body = format_message(event)
-        self.assertEqual(title, "🟢 Canary 指纹恢复")
+        self.assertEqual(title, "🟢 Canary 账号恢复")
         self.assertIn("- **CPR 账号** recovered@example.com", body)
         self.assertIn("- **已移回待测分组** 运营 &#91;组&#93;", body)
         self.assertIn("- **第一候选** candidate（75.0%）", body)

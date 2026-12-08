@@ -9,7 +9,7 @@ from pathlib import Path
 from textwrap import dedent
 
 from canary.app_server import _Connection, _Output, _run_turn, run_app_server
-from canary.probe import ProbeError, ProbeOutput
+from canary.probe import ProbeError, ProbeOutput, ProbeRuleMatch
 
 
 def event(method, **params):
@@ -39,7 +39,7 @@ class AppServerProtocolTest(unittest.IsolatedAsyncioTestCase):
         stdout.feed_eof()
         stdin = _Stdin()
         output = await _run_turn(
-            _Connection(stdout, stdin), "probe-thread", "probe prompt", "model", "low", _Output(cap),
+            _Connection(stdout, stdin), "probe-thread", "probe prompt", "model", "low", _Output(cap), (),
         )
         return output, stdin.packets
 
@@ -105,11 +105,11 @@ class AppServerProcessTest(unittest.IsolatedAsyncioTestCase):
         self.root = Path(directory.name)
         self.trace_dir = self.root / "traces" / "probe"
 
-    async def run_child(self, script, *args, timeout_seconds=10):
+    async def run_child(self, script, *args, timeout_seconds=10, rules=()):
         return await run_app_server(
             command=[sys.executable, "-c", dedent(script), *args], env=os.environ.copy(), cwd=self.root,
             prompt="挑战内容", model="local-test-model", effort="low", provider_name=None,
-            max_output_chars=None, timeout_seconds=timeout_seconds, trace_dir=self.trace_dir,
+            max_output_chars=None, timeout_seconds=timeout_seconds, trace_dir=self.trace_dir, rules=rules,
         )
 
     def read_trace(self):
@@ -140,7 +140,7 @@ class AppServerProcessTest(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(stream=name):
                     self.assertEqual(stat.S_IMODE((self.trace_dir / name).stat().st_mode), 0o600)
 
-    async def run_turn(self, events, *, timeout_seconds=10):
+    async def run_turn(self, events, *, timeout_seconds=10, rules=(), stderr=""):
         return await self.run_child(r"""
             import json
             import sys
@@ -163,10 +163,31 @@ class AppServerProcessTest(unittest.IsolatedAsyncioTestCase):
                         send({"id": request["id"], "result": {"thread": {"id": "probe-thread"}}})
                     elif request["method"] == "turn/start":
                         send({"id": request["id"], "result": {"turn": {"id": "probe-turn"}}})
+                        sys.stderr.write(sys.argv[2])
+                        sys.stderr.flush()
                         for packet in json.loads(sys.argv[1]):
                             send(packet)
             send({"method": "late/notification"})
-        """, json.dumps(events), timeout_seconds=timeout_seconds)
+        """, json.dumps(events), stderr, timeout_seconds=timeout_seconds, rules=rules)
+
+    async def test_rule_match_stops_at_the_first_overload_retry_for_the_active_turn(self):
+        error = {
+            "message": "Reconnecting... 1/5",
+            "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}},
+            "additionalDetails": "stream disconnected before completion: Our servers are currently overloaded. "
+                                 "Please try again later.",
+            "misalignment": None,
+        }
+        with self.assertRaises(ProbeRuleMatch) as raised:
+            await self.run_turn([
+                event("error", error=error, threadId="other-thread", willRetry=False),
+                event("error", error=error, turnId="other-turn", willRetry=False),
+                event("error", error=error, willRetry=True),
+            ], rules=("upstream_overloaded",), stderr="diagnostics")
+
+        self.assertEqual(raised.exception.decision.rule_id, "upstream_overloaded")
+        self.assertEqual(raised.exception.evidence, {"error": error, "willRetry": True})
+        self.assertEqual(self.read_trace()["stderr"], b"diagnostics")
 
     async def test_trace_includes_stdout_drained_after_turn_completion(self):
         output = await self.run_turn([

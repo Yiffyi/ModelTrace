@@ -27,6 +27,7 @@ async def run_probe(
     backend: str = "exec",
     max_output_chars_per_sample: int | None = None,
     trace_dir: Path | None = None,
+    rules: tuple[str, ...] = (),
 ) -> ProbeOutput:
     if backend == "app-server":
         if profile is not None:
@@ -83,7 +84,7 @@ async def run_probe(
                 command=command, env=env, cwd=cwd, prompt=prompt, model=model, effort=effort,
                 provider_name=cpr.config.provider_name if cpr else None,
                 max_output_chars=max_output_chars_per_sample, timeout_seconds=timeout_seconds,
-                trace_dir=trace_dir,
+                trace_dir=trace_dir, rules=rules,
             )
         process = await asyncio.create_subprocess_exec(
             *command,

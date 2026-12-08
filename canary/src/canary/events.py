@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import batched
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, Literal
 from zoneinfo import ZoneInfo
 
 from .detection import DetectionResult
@@ -31,11 +31,22 @@ class RoundFailure(StrEnum):
 
 
 @dataclass(frozen=True)
+class CheckAction:
+    action: Literal["move_to_drift", "move_to_target"]
+    reason: str
+    rule_id: str | None = None
+    attempt_id: str | None = None
+    status: Literal["pending", "skipped", "succeeded", "failed"] = "pending"
+    detail: str = ""
+
+
+@dataclass(frozen=True)
 class BatchResult:
     id: int
     score: DetectionResult | None
     error: str | None
     account: CprAccount | None = None
+    action: CheckAction | None = None
 
 
 @dataclass(frozen=True)
@@ -85,7 +96,7 @@ def build_event(expected_model: str, batch: BatchResult, *, timezone: ZoneInfo =
 
 _TITLES = {
     EventType.MATCHED: "🟢 Canary 指纹匹配",
-    EventType.RECOVERED: "🟢 Canary 指纹恢复",
+    EventType.RECOVERED: "🟢 Canary 账号恢复",
     EventType.DRIFT_CONFIRMED: "🔴 Canary 指纹漂移",
     EventType.CHECK_FAILED: "🔴 Canary 巡检失败",
 }
@@ -185,6 +196,10 @@ def format_message(event: NotificationEvent) -> tuple[str, str]:
     if event.kind == EventType.RECOVERED and event.target_group_name is not None:
         lines.append(f"- **已移回待测分组** {_markdown_text(event.target_group_name)}")
     lines.append(f"- **检查** #{batch.id} · {_format_time(event.time, event.timezone)}")
+    if batch.action and batch.action.rule_id:
+        lines.append(f"- **命中规则** {_markdown_text(batch.action.rule_id)}")
+        if batch.action.detail:
+            lines.append(f"- **处置** {_error_detail(batch.action.detail)}")
 
     score = batch.score
     if score is None:

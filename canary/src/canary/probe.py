@@ -1,6 +1,8 @@
 import re
 from dataclasses import dataclass
 
+from .rules import RuleDecision
+
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -11,6 +13,15 @@ class ProbeError(RuntimeError):
 
 class InvalidSample(ProbeError):
     """The response was unsuitable for scoring. Try a fresh challenge."""
+
+
+class ProbeRuleMatch(ProbeError):
+    """An active rule matched while Codex was producing the probe response."""
+
+    def __init__(self, decision: RuleDecision, evidence: dict[str, object]) -> None:
+        super().__init__(decision.reason)
+        self.decision = decision
+        self.evidence = evidence
 
 
 @dataclass(frozen=True)

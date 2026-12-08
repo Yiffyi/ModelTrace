@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from .config import Config
 from .detection import DetectionResult, Detector
-from .events import BatchResult
+from .events import BatchResult, CheckAction
 
 if TYPE_CHECKING:
     from .cpr import CprAccount
@@ -38,6 +38,23 @@ def prepare_database(path: Path) -> None:
                 error TEXT
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS check_actions (
+                check_id INTEGER PRIMARY KEY REFERENCES checks(id),
+                rule_id TEXT,
+                attempt_id TEXT,
+                action TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL,
+                detail TEXT NOT NULL
+            )
+        """)
+
+
+def finish_action(path: Path, check_id: int, action: CheckAction) -> None:
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE check_actions SET status = ?, detail = ? WHERE check_id = ?",
+                   (action.status, action.detail, check_id))
 
 
 def record_check(
@@ -50,6 +67,7 @@ def record_check(
     score: DetectionResult | None,
     error: str | None,
     account: CprAccount | None = None,
+    action: CheckAction | None = None,
 ) -> BatchResult:
     outcome = score["outcome"] if score is not None else "error"
     with closing(sqlite3.connect(config.database)) as db, db:
@@ -66,7 +84,12 @@ def record_check(
             json.dumps(score, allow_nan=False) if score is not None else None, error,
         ))
         batch_id = row.lastrowid
-    return BatchResult(id=batch_id, score=score, error=error, account=account)
+        if action:
+            db.execute("""
+                INSERT INTO check_actions (check_id, rule_id, attempt_id, action, reason, status, detail)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (batch_id, action.rule_id, action.attempt_id, action.action, action.reason, action.status, action.detail))
+    return BatchResult(id=batch_id, score=score, error=error, account=account, action=action)
 
 
 def read_history(path: Path, limit: int) -> list[sqlite3.Row]:

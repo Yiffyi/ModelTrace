@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from .app_server_trace import RecordIO, open_trace
-from .probe import InvalidSample, ProbeError, ProbeOutput, diagnostic
+from .probe import InvalidSample, ProbeError, ProbeOutput, ProbeRuleMatch, diagnostic
+from .rules import AppServerError, evaluate
 
 
 _TRAILING_DIGITS = re.compile(r"\d+\Z")
@@ -170,6 +171,7 @@ class _Output:
 
 async def _run_turn(
     connection: _Connection, thread_id: str, prompt: str, model: str, effort: str, output: _Output,
+    rules: tuple[str, ...],
 ) -> ProbeOutput:
     await connection.send("turn/start", {
         "threadId": thread_id, "model": model, "effort": effort,
@@ -224,7 +226,12 @@ async def _run_turn(
         elif method == "item/agentMessage/delta":
             output.delta(params)
         elif method == "error":
-            reported_error = _message(params.get("error"))
+            error = params.get("error")
+            reported_error = _message(error)
+            if isinstance(error, dict):
+                decision = evaluate(rules, AppServerError(error, params.get("willRetry")))
+                if decision is not None:
+                    raise ProbeRuleMatch(decision, {"error": error, "willRetry": params.get("willRetry")})
 
         if not interrupt_requested and (output.hit_limit() or output.unsupported_item):
             await connection.send("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, _INTERRUPT_ID)
@@ -270,6 +277,7 @@ async def _close(
 async def run_app_server(
     command: list[str], env: dict[str, str], cwd: Path, prompt: str, model: str, effort: str,
     provider_name: str | None, max_output_chars: int | None, timeout_seconds: int, trace_dir: Path | None = None,
+    rules: tuple[str, ...] = (),
 ) -> ProbeOutput:
     """Run an independent Codex app-server process and ephemeral probe turn."""
     with open_trace(trace_dir) as record:
@@ -281,13 +289,13 @@ async def run_app_server(
         except (OSError, ValueError) as exc:
             raise diagnostic("Could not start Codex app-server", str(exc)) from exc
         return await _exchange(
-            process, record, cwd, prompt, model, effort, provider_name, max_output_chars, timeout_seconds,
+            process, record, cwd, prompt, model, effort, provider_name, max_output_chars, timeout_seconds, rules,
         )
 
 
 async def _exchange(
     process: asyncio.subprocess.Process, record: RecordIO | None, cwd: Path, prompt: str, model: str, effort: str,
-    provider_name: str | None, max_output_chars: int | None, timeout_seconds: int,
+    provider_name: str | None, max_output_chars: int | None, timeout_seconds: int, rules: tuple[str, ...],
 ) -> ProbeOutput:
     assert process.stdin is not None and process.stdout is not None and process.stderr is not None
     connection = _Connection(process.stdout, process.stdin, record)
@@ -306,10 +314,10 @@ async def _exchange(
                 params["modelProvider"] = provider_name
             thread = await connection.call("thread/start", params, 2)
             thread_id = _identifier(thread.get("thread"), "thread")
-            output = await _run_turn(connection, thread_id, prompt, model, effort, partial)
+            output = await _run_turn(connection, thread_id, prompt, model, effort, partial, rules)
     except TimeoutError:
         return partial.finish(timed_out=True)
-    except InvalidSample:
+    except (InvalidSample, ProbeRuleMatch):
         raise
     except (ProbeError, OSError) as exc:
         failure = exc

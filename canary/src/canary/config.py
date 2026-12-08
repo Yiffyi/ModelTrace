@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from croniter import CroniterBadDateError, croniter
 
 from .events import EventType
+from .rules import DEFAULT_RULES, RULES
 
 
 class ConfigError(ValueError):
@@ -124,6 +125,25 @@ def _cpr_config(value: object) -> CprConfig:
     return CprConfig(**values)
 
 
+def _rules_config(value: object) -> tuple[str, ...]:
+    if not isinstance(value, dict):
+        raise ConfigError("expected a [rules] table")
+    unknown = value.keys() - {"enabled"}
+    if unknown:
+        raise ConfigError(f"unknown fields: {', '.join(map(repr, sorted(unknown)))}")
+    if "enabled" not in value:
+        return DEFAULT_RULES
+    enabled = value["enabled"]
+    if not isinstance(enabled, list) or any(not isinstance(rule_id, str) for rule_id in enabled):
+        raise ConfigError("enabled must be an array of rule IDs")
+    enabled_ids = set(enabled)
+    if unknown := enabled_ids - RULES.keys():
+        raise ConfigError(f"enabled contains unknown rule IDs: {', '.join(map(repr, sorted(unknown)))}")
+    if len(enabled_ids) != len(enabled):
+        raise ConfigError("enabled contains duplicate rule IDs")
+    return tuple(enabled)
+
+
 @dataclass(frozen=True)
 class Config:
     codex_home: Path
@@ -144,6 +164,7 @@ class Config:
     notifications: tuple[BarkConfig | FeishuConfig, ...] = ()
     cpr: CprConfig | None = None
     log_file: Path | None = None
+    rules: tuple[str, ...] = DEFAULT_RULES
 
 
 def next_run_time(schedule: str, timezone: ZoneInfo, after: datetime) -> datetime:
@@ -261,6 +282,10 @@ def load_config(path: Path) -> Config:
         cpr = _cpr_config(values["cpr"]) if "cpr" in values else None
     except ConfigError as error:
         raise ConfigError(f"{path}: cpr: {error}") from None
+    try:
+        rules = _rules_config(values["rules"]) if "rules" in values else Config.rules
+    except ConfigError as error:
+        raise ConfigError(f"{path}: rules: {error}") from None
     return Config(
         codex_home=codex_home,
         model=string("model"),
@@ -280,4 +305,5 @@ def load_config(path: Path) -> Config:
         notifications=tuple(notifications),
         cpr=cpr,
         log_file=location("log_file") if "log_file" in values else None,
+        rules=rules,
     )

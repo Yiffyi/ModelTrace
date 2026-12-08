@@ -54,9 +54,25 @@ provider_name = "my-cpr"  # 可选，默认 "canary_cpr"
 
 #### 跟踪漂移账号
 
-在 CPR 中创建漂移组，并把它的名称填入 `[cpr].drift_group_name`。漂移组、待测组和 probe 组分别使用不同的分组。待测账号判定为漂移后会转入漂移组，转入和转回都保留该账号的其他分组。
+在 CPR 中创建漂移组，并把它的名称填入 `[cpr].drift_group_name`。漂移组、待测组和 probe 组分别使用不同的分组。待测账号命中下文任一启用的规则时会转入漂移组。转入和转回都保留该账号的其他分组。
 
 每轮先完成待测组巡检并推送该组总结，再复查漂移组中状态为 `normal` 的账号。本轮刚转入漂移组的账号从下一轮开始复查。复查通过并成功移回待测组后，Canary 发送 `recovered` 提醒。仍然漂移或遇到故障的账号留在漂移组，结果记入日志和 SQLite。漂移组只推送恢复事件，`check` 的退出码仍取两个阶段的最高值。
+
+### 巡检规则
+
+在 `canary.toml` 中通过 `[rules].enabled` 选择已定义的规则。省略 `[rules]` 时默认启用 `fingerprint_drift`。设置 `enabled = []` 可停用规则动作，评分、结果通知、巡检统计和漂移组复查照常运行。
+
+```toml
+[rules]
+enabled = ["fingerprint_drift", "upstream_overloaded"]
+```
+
+| 规则 | 触发条件和结果 |
+| --- | --- |
+| `fingerprint_drift` | 当前检查的最终结果为 `mismatch`。 |
+| `upstream_overloaded` | 当前 App Server turn 收到首条符合条件的 `error` 通知时立即结束本次采样和当前检查。匹配条件是 `error.additionalDetails` 包含 `Our servers are currently overloaded`，即使 `willRetry` 为 `true`。结果记为故障并触发 `check_failed`。CPR 继续检查后续账号。 |
+
+两条规则都可将待测账号移入漂移组。直连或未配置漂移组时，仍记录命中的规则和跳过的转组动作。新增规则时，在 [`rules.py`](src/canary/rules.py) 中实现触发条件和动作并注册规则名，再将该名称加入 `enabled`。
 
 ### 采样上限和提前确认
 
@@ -125,6 +141,8 @@ uv run --project canary canary history -c ~/.config/modeltrace-canary/canary.tom
 
 SQLite 的 `checks` 表每行保存一次检测结果。CPR 单账号记录同时保存内部账号 ID 和当时的邮箱。每条记录包含时间、请求的模型与推理强度、profile、Codex 版本、指纹库哈希、挑战生成与评分源码哈希、各次尝试的有效数字数量、评分或错误。评分中保存第一候选、绝对概率、累计有效样本数、采样上限和提前结束阈值。中断时已完成的组保留，未完成的组随临时会话丢弃。
 
+SQLite 的 `check_actions` 表通过 `check_id` 关联检测结果，保存 `rule_id`、`attempt_id`、`action`、`reason`、`status` 和 `detail`。转组开始前状态为 `pending`，结束后更新为 `succeeded` 或 `failed`，跳过的动作为 `skipped`。恢复转组也写入该表。实时命中的原始错误和 `willRetry` 可在对应采样的 `attempts[].rule_evidence` 中查看。
+
 | 结果 | 含义 |
 | --- | --- |
 | `match` | 累计评分的第一候选与预期模型相符，或符合 `accepted_model_pattern`。 |
@@ -154,7 +172,7 @@ events = ["drift_confirmed", "check_failed", "recovered", "round_summary"]
 | 订阅事件 | 触发时机 |
 | --- | --- |
 | `drift_confirmed` | 第一候选未通过型号判定，或补采耗尽后有效样本不足。 |
-| `check_failed` | 采样失败，或 CPR 配置同步、账号切换、转组及清理失败。 |
+| `check_failed` | 采样失败、命中 `upstream_overloaded`，或 CPR 配置同步、账号切换、转组及清理失败。 |
 | `matched` | 达到采样上限或提前确认时，第一候选通过型号判定。 |
 | `recovered` | 漂移组账号的指纹恢复匹配，且已成功移回待测组。 |
 | `round_summary` | 待测组巡检结束后发送一次，汇总匹配、漂移、失败与跳过的数量，CPR 模式下另附待测分组的账号状态统计。直连模式每轮也发送一次。 |

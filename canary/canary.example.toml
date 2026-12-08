@@ -27,6 +27,11 @@ workdir = "probe-workdir"
 # Optional: append logs to this file as well as printing them to stderr.
 # log_file = "logs/canary.log"
 
+# Defaults to fingerprint_drift when omitted. Set enabled = [] to disable rule actions.
+# upstream_overloaded uses error notifications from the app-server backend.
+# [rules]
+# enabled = ["fingerprint_drift", "upstream_overloaded"]
+
 # Optional CPR account rotation. Use the service root and the names shown in CPR.
 # The probe group and probe client key are dedicated to this Canary instance.
 # [cpr]
@@ -34,7 +39,7 @@ workdir = "probe-workdir"
 # admin_api_key = "YOUR_ADMIN_API_KEY"
 # probe_group_name = "Canary Probe"
 # target_group_name = "Target Accounts"
-# drift_group_name = "Drift Accounts"  # Optional. Move drifting accounts here and recheck them in later rounds.
+# drift_group_name = "Drift Accounts"  # Optional. Move accounts flagged by rules here for rechecks in later rounds.
 # probe_key_name = "Canary Client"
 # provider_name = "my-cpr"  # Codex provider name; defaults to "canary_cpr".
 
