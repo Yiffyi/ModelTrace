@@ -6,6 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .app_server import APP_SERVER_TMP_ROOT
 from .config import Config
 from .detection import DetectionResult, Detector
 from .events import BatchResult, CheckAction
@@ -79,7 +80,8 @@ def record_check(
         """, (
             started_at, finished_at, account.id if account else None, account.email if account else None,
             config.model, config.effort, config.profile,
-            str(config.codex_home), str(config.workdir), version, detector.bank_sha256,
+            str(config.codex_home), str(APP_SERVER_TMP_ROOT if config.backend == "app-server" else config.workdir),
+            version, detector.bank_sha256,
             detector.detector_sha256, outcome, json.dumps(attempts),
             json.dumps(score, allow_nan=False) if score is not None else None, error,
         ))

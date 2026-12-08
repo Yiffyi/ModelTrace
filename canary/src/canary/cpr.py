@@ -33,17 +33,25 @@ class CprRound:
     target_group_id: str
     probe_api_key: str = field(repr=False)
     drift_group_id: str | None
+    probe_name: str
 
 
-def resolve_name(records: list[dict[str, Any]], name: str, kind: str) -> dict[str, Any]:
+def _find_name(records: list[dict[str, Any]], name: str, kind: str) -> dict[str, Any] | None:
     matches = [record for record in records if record.get("name") == name]
     if not matches:
-        raise CprError(f"CPR 找不到{kind} {name!r}")
+        return None
     if len(matches) > 1:
         raise CprError(f"CPR 有多个同名{kind} {name!r}")
     record = matches[0]
     if not isinstance(record.get("id"), str) or not record["id"]:
         raise CprError(f"CPR {kind} {name!r} 缺少有效 ID")
+    return record
+
+
+def resolve_name(records: list[dict[str, Any]], name: str, kind: str) -> dict[str, Any]:
+    record = _find_name(records, name, kind)
+    if record is None:
+        raise CprError(f"CPR 找不到{kind} {name!r}")
     return record
 
 
@@ -73,7 +81,7 @@ def transferred_group_ids(groups: list[str], source: str, destination: str) -> l
 
 
 class CprClient:
-    """Manage the dedicated Canary probe group and its client key."""
+    """Manage each Canary worker's dedicated probe group and client key."""
 
     def __init__(self, config: CprConfig):
         self.config = config
@@ -141,7 +149,7 @@ class CprClient:
                 return
             page += 1
 
-    async def _probe_key(self, name: str) -> dict[str, Any]:
+    async def _find_probe_key(self, name: str) -> dict[str, Any] | None:
         params: dict[str, str | int] = {"limit": 100, "search": name}
         records = []
         cursors = set()
@@ -150,35 +158,80 @@ class CprClient:
             records.extend(_items(data))
             cursor = data.get("nextCursor")
             if cursor is None:
-                return resolve_name(records, name, "客户端密钥")
+                return _find_name(records, name, "客户端密钥")
             if not isinstance(cursor, str) or not cursor or cursor in cursors:
                 raise CprError("CPR client-keys 返回了无效的分页游标")
             cursors.add(cursor)
             params["cursor"] = cursor
 
-    async def prepare(self) -> CprRound:
+    async def _prepare_probe_group(self, groups: list[dict[str, Any]], name: str) -> str:
+        group = _find_name(groups, name, "分组")
+        if group is None:
+            created = await self._request(
+                "POST", "account-groups/create", json={"name": name, "color": "#808080FF"},
+            )
+            probe_id = created.get("id")
+            if not isinstance(probe_id, str) or not probe_id:
+                raise CprError("CPR 未返回新建探针组的 ID")
+        else:
+            probe_id = group["id"]
+
+        # A stale account can belong to several probe groups. Clear them serially
+        # before workers start updating account memberships.
+        try:
+            await self.clear(probe_id)
+        except CprError as error:
+            raise CprError(f"清理 CPR 探针组 {name!r} 失败 · {error}") from error
+
+        if group is not None and group.get("enabled") is not True:
+            result = await self._request("POST", "account-groups/enable", json={"id": probe_id})
+            if result.get("id") != probe_id:
+                raise CprError("CPR 未确认探针组已启用")
+        return probe_id
+
+    async def _prepare_probe_key(self, name: str, probe_id: str) -> str:
+        key = await self._find_probe_key(name)
+        if key is None:
+            secret = await self._request(
+                "POST", "client-keys/create",
+                json={"name": name, "groupIds": [probe_id], "maxConcurrency": 0, "requestsPerMinute": 0},
+            )
+            key_id = secret.get("id")
+            if not isinstance(key_id, str) or not key_id:
+                raise CprError("CPR 未返回新建探针密钥的 ID")
+        else:
+            key_id = key["id"]
+            key_groups = _group_ids(key)
+            if key.get("enabled") is not True or key_groups != [probe_id]:
+                result = await self._request(
+                    "POST", "client-keys/batch-update",
+                    json={"ids": [key_id], "enabled": True, "groupIds": [probe_id]},
+                )
+                if result.get("updated") != 1:
+                    raise CprError("CPR 未确认探针密钥已更新")
+            secret = await self._request("GET", "client-keys/reveal", params={"id": key_id})
+            if secret.get("id") != key_id:
+                raise CprError("CPR 返回了其他密钥的凭证")
+
+        plaintext = secret.get("plaintextKey")
+        if not isinstance(plaintext, str) or not plaintext.strip():
+            raise CprError("CPR 未返回所选探针密钥的凭证")
+        return plaintext
+
+    async def prepare(self) -> list[CprRound]:
         groups = [group async for group in self._page_items("account-groups/options")]
-        probe = resolve_name(groups, self.config.probe_group_name, "分组")
-        target = resolve_name(groups, self.config.target_group_name, "分组")
+        target_id = resolve_name(groups, self.config.target_group_name, "分组")["id"]
         drift_id = None
         if self.config.drift_group_name is not None:
             drift_id = resolve_name(groups, self.config.drift_group_name, "分组")["id"]
-        key = await self._probe_key(self.config.probe_key_name)
-        key_id = key["id"]
-        reveal = await self._request("GET", "client-keys/reveal", params={"id": key_id})
-        plaintext = reveal.get("plaintextKey")
-        if reveal.get("id") != key_id or not isinstance(plaintext, str) or not plaintext.strip():
-            raise CprError("CPR 未返回所选探针密钥的凭证")
 
-        key_groups = _group_ids(key)
-        if key.get("enabled") is not True or key_groups != [probe["id"]]:
-            await self._request(
-                "POST", "client-keys/batch-update",
-                json={"ids": [key_id], "enabled": True, "groupIds": [probe["id"]]},
-            )
-        if probe.get("enabled") is not True:
-            await self._request("POST", "account-groups/enable", json={"id": probe["id"]})
-        return CprRound(self.config, probe["id"], target["id"], plaintext, drift_id)
+        routes = []
+        for worker in range(1, self.config.workers + 1):
+            name = self.config.probe_name(worker)
+            probe_id = await self._prepare_probe_group(groups, name)
+            plaintext = await self._prepare_probe_key(name, probe_id)
+            routes.append(CprRound(self.config, probe_id, target_id, plaintext, drift_id, name))
+        return routes
 
     async def members(self, group_id: str) -> list[CprAccount]:
         accounts = []

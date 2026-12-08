@@ -30,7 +30,7 @@ from canary.config import ConfigError, CprConfig, load_config
 from canary.cpr import CprAccount, CprRound, transferred_group_ids
 from canary.detection import Detector
 from canary.events import EventType, format_message
-from canary.monitor import check, finish_check, monitor, route_account_result, sample_account, score_samples
+from canary.monitor import check, finish_check, monitor, route_account_result, run_probe_workers, sample_account, score_samples
 from canary.probe import ProbeOutput, ProbeRuleMatch
 from canary.rules import RuleDecision
 from canary.storage import prepare_database, record_check
@@ -101,10 +101,41 @@ class MonitorTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "time_zone"):
             load_config(self.config)
 
+    def test_free_worker_takes_remaining_accounts_while_another_probe_is_busy(self):
+        settings = CprConfig(base_url="https://example.invalid", admin_api_key="test",
+                             probe_prefix="p", workers=2, target_group_name="T")
+        routes = [CprRound(settings, f"group{i}", "target", f"key{i}", None, settings.probe_name(i))
+                  for i in (1, 2)]
+        accounts = [CprAccount(str(i), None, "normal") for i in range(5)]
+        assigned = {}
+        busy = set()
+
+        async def run():
+            release_first = asyncio.Event()
+
+            async def inspect(route, account):
+                self.assertNotIn(account.id, assigned)
+                self.assertNotIn(route.probe_group_id, busy)
+                assigned[account.id] = route
+                busy.add(route.probe_group_id)
+                if account == accounts[0]:
+                    await release_first.wait()
+                elif account == accounts[-1]:
+                    release_first.set()
+                busy.remove(route.probe_group_id)
+
+            async with asyncio.timeout(2):
+                await run_probe_workers(routes, accounts, inspect)
+
+        asyncio.run(run())
+        self.assertEqual(set(assigned), {account.id for account in accounts})
+        self.assertNotEqual(assigned["0"].probe_api_key, assigned["1"].probe_api_key)
+        self.assertTrue(all(assigned[account.id] == assigned["1"] for account in accounts[1:]))
+
     def test_drift_then_recovery_changes_only_the_managed_memberships(self):
-        settings = CprConfig(base_url="https://example.invalid", admin_api_key="test", probe_key_name="test",
-                             probe_group_name="P", target_group_name="T", drift_group_name="D")
-        route = CprRound(settings, "probe", "target", "test", "drift")
+        settings = CprConfig(base_url="https://example.invalid", admin_api_key="test", probe_prefix="P",
+                             target_group_name="T", drift_group_name="D")
+        route = CprRound(settings, "probe", "target", "test", "drift", "P:1")
         account = CprAccount("account", "test@example.com", "normal")
         config = replace(load_config(self.config), backend="app-server", profile=None, max_samples=1,
                          rules=("fingerprint_drift", "upstream_overloaded"))
@@ -460,9 +491,8 @@ timezone = "Asia/Singapore"
 [cpr]
 base_url = "http://127.0.0.1:{cpr_port}"
 admin_api_key = "local-test-key"
-probe_group_name = "probe"
+probe_prefix = "probe"
 target_group_name = "target"
-probe_key_name = "probe-key"
 [[notifications]]
 type = "feishu"
 webhook = "{base}/subscribed"

@@ -9,9 +9,8 @@ from canary.cpr import CprError, resolve_name
 CPR_SETTINGS = """[cpr]
 base_url = "https://cpr.example/gateway/"
 admin_api_key = "admin-test-key"
-probe_group_name = "Canary Probe"
+probe_prefix = "Canary 巡检"
 target_group_name = "Target Accounts"
-probe_key_name = "巡检客户端"
 """
 
 
@@ -47,12 +46,18 @@ class CprConfigTest(unittest.TestCase):
         cpr = self.load(CPR_SETTINGS).cpr
         self.assertEqual(cpr.base_url, "https://cpr.example/gateway")
         self.assertEqual(cpr.admin_api_key, "admin-test-key")
-        self.assertEqual(cpr.probe_group_name, "Canary Probe")
+        self.assertEqual(cpr.probe_prefix, "Canary 巡检")
         self.assertEqual(cpr.target_group_name, "Target Accounts")
         self.assertIsNone(cpr.drift_group_name)
-        self.assertEqual(cpr.probe_key_name, "巡检客户端")
         self.assertEqual(cpr.provider_name, "canary_cpr")
+        self.assertEqual(cpr.workers, 1)
         self.assertNotIn(cpr.admin_api_key, repr(cpr))
+
+    def test_cpr_names_use_worker_numbers_with_the_configured_prefix(self):
+        cpr = self.load(CPR_SETTINGS + 'workers = 12\ndrift_group_name = "Canary 巡检:13"\n').cpr
+        self.assertEqual(cpr.workers, 12)
+        self.assertEqual(cpr.probe_name(1), "Canary 巡检:1")
+        self.assertEqual(cpr.probe_name(12), "Canary 巡检:12")
 
     def test_cpr_provider_name_preserves_toml_value(self):
         provider_name = 'Canary-CPR 中文.example="probe"'
@@ -66,23 +71,28 @@ class CprConfigTest(unittest.TestCase):
     def test_invalid_cpr_reports_field_without_secrets(self):
         for settings, field in (
             ('cpr = "invalid"\n', "cpr"),
-            (CPR_SETTINGS.replace("probe_key_name", "probe_key_id"), "missing required fields: probe_key_name"),
+            (CPR_SETTINGS.replace("probe_prefix", "probe_key_id"), "missing required fields: probe_prefix"),
             (CPR_SETTINGS.replace('"admin-test-key"', '"密钥"'), "admin_api_key"),
             (CPR_SETTINGS.replace('"admin-test-key"', '"admin key"'), "admin_api_key"),
-            (CPR_SETTINGS.replace('"Canary Probe"', "1"), "probe_group_name"),
+            (CPR_SETTINGS.replace('"Canary 巡检"', "1"), "probe_prefix"),
+            (CPR_SETTINGS.replace('"Canary 巡检"', '" Canary 巡检"'), "probe_prefix"),
             (CPR_SETTINGS.replace('"Target Accounts"', '" "'), "target_group_name"),
-            (CPR_SETTINGS.replace('"巡检客户端"', '""'), "probe_key_name"),
-            (CPR_SETTINGS.replace('"Target Accounts"', '"Canary Probe"'), "must be different"),
+            (CPR_SETTINGS.replace('"Target Accounts"', '"Canary 巡检:1"'), "target_group_name conflicts"),
             (CPR_SETTINGS + 'drift_group_name = ""\n', "drift_group_name"),
-            (CPR_SETTINGS + 'drift_group_name = "Canary Probe"\n', "must be different"),
+            (CPR_SETTINGS + 'workers = 12\ndrift_group_name = "Canary 巡检:12"\n', "drift_group_name conflicts"),
             (CPR_SETTINGS + 'drift_group_name = "Target Accounts"\n', "must be different"),
             (CPR_SETTINGS.replace("/gateway/", "/gateway/v1/"), "base_url"),
             (CPR_SETTINGS.replace("/gateway/", "/gateway/?key=admin-test-key"), "base_url"),
             (CPR_SETTINGS + 'provider_name = " "\n', "provider_name"),
             (CPR_SETTINGS + 'provider_name = "probe\\nclient"\n', "provider_name"),
             (CPR_SETTINGS + 'probe_api_key = "probe-test-key"\n', "unknown field"),
+            (CPR_SETTINGS + 'probe_group_name = "old-group"\n', "unknown field"),
+            (CPR_SETTINGS + 'probe_key_name = "old-key"\n', "unknown field"),
+            (CPR_SETTINGS + 'workers = 0\n', "workers must be a positive integer"),
+            (CPR_SETTINGS + 'workers = true\n', "workers must be a positive integer"),
+            (CPR_SETTINGS + 'workers = 1.5\n', "workers must be a positive integer"),
         ):
-            with self.subTest(field=field):
+            with self.subTest(settings=settings):
                 with self.assertRaisesRegex(ConfigError, field) as error:
                     self.load(settings)
                 self.assertNotIn("admin-test-key", str(error.exception))

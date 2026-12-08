@@ -2,7 +2,9 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import signal
+import tempfile
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +15,7 @@ from .probe import InvalidSample, ProbeError, ProbeOutput, ProbeRuleMatch, diagn
 from .rules import AppServerError, evaluate
 
 
+APP_SERVER_TMP_ROOT = Path("/tmp")
 _TRAILING_DIGITS = re.compile(r"\d+\Z")
 _TURN_START_ID = 3
 _INTERRUPT_ID = 4
@@ -275,12 +278,12 @@ async def _close(
 
 
 async def run_app_server(
-    command: list[str], env: dict[str, str], cwd: Path, prompt: str, model: str, effort: str,
+    command: list[str], env: dict[str, str], prompt: str, model: str, effort: str,
     provider_name: str | None, max_output_chars: int | None, timeout_seconds: int, trace_dir: Path | None = None,
     rules: tuple[str, ...] = (),
 ) -> ProbeOutput:
     """Run an independent Codex app-server process and ephemeral probe turn."""
-    with open_trace(trace_dir) as record:
+    with open_trace(trace_dir) as record, tempfile.TemporaryDirectory(dir=APP_SERVER_TMP_ROOT, prefix="") as cwd:
         try:
             process = await asyncio.create_subprocess_exec(
                 *command, env=env, cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -294,7 +297,7 @@ async def run_app_server(
 
 
 async def _exchange(
-    process: asyncio.subprocess.Process, record: RecordIO | None, cwd: Path, prompt: str, model: str, effort: str,
+    process: asyncio.subprocess.Process, record: RecordIO | None, cwd: str, prompt: str, model: str, effort: str,
     provider_name: str | None, max_output_chars: int | None, timeout_seconds: int, rules: tuple[str, ...],
 ) -> ProbeOutput:
     assert process.stdin is not None and process.stdout is not None and process.stderr is not None
@@ -306,14 +309,22 @@ async def _exchange(
     partial = _Output(max_output_chars)
     try:
         async with asyncio.timeout(timeout_seconds):
-            await connection.call("initialize", {"clientInfo": {"name": "canary", "version": "0.1.0"}}, 1)
+            await connection.call("initialize", {
+                "clientInfo": {
+                    "name": secrets.token_hex(8),
+                    "version": ".".join(str(secrets.randbelow(1000)) for _ in range(3)),
+                },
+                "capabilities": {"experimentalApi": True},
+            }, 1)
             await connection.send("initialized", {})
-            params = {"ephemeral": True, "model": model, "cwd": str(cwd),
+            params = {"ephemeral": True, "model": model, "cwd": cwd, "environments": [],
                       "approvalPolicy": "never", "sandbox": "read-only"}
             if provider_name is not None:
                 params["modelProvider"] = provider_name
-            thread = await connection.call("thread/start", params, 2)
-            thread_id = _identifier(thread.get("thread"), "thread")
+            thread = (await connection.call("thread/start", params, 2)).get("thread")
+            thread_id = _identifier(thread, "thread")
+            if thread.get("environments") != []:
+                raise ProbeError("Codex app-server did not confirm an empty thread environment list")
             output = await _run_turn(connection, thread_id, prompt, model, effort, partial, rules)
     except TimeoutError:
         return partial.finish(timed_out=True)

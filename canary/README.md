@@ -10,7 +10,7 @@ Canary 用独立的 Codex 登录目录和全新临时会话，定期采集模型
 uv sync --project canary --locked
 mkdir -p ~/.config/modeltrace-canary ~/.codex-canary
 cp canary/canary.example.toml ~/.config/modeltrace-canary/canary.toml
-# 使用 Codex 登录态巡检时执行。CPR 模式使用下文配置的 probe API 密钥。
+# 使用 Codex 登录态巡检时执行。CPR 模式使用 Canary 管理的 probe API 密钥。
 CODEX_HOME="$HOME/.codex-canary" codex login
 ```
 
@@ -18,7 +18,7 @@ CODEX_HOME="$HOME/.codex-canary" codex login
 
 `timeout_seconds` 控制单次 Codex 调用时限，默认 300 秒。到达时限时，Canary 将已收到的回复作为截断样本进行校验。完整数字足够时照常参与检测和提前结束判断，数字不足或回复为空时按现有采样预算补采。App Server 可保留流式回复中的完整数字，exec 可保留已经输出的回复事件。SQLite 采样记录用 `timed_out = true` 标记超时。
 
-`workdir` 是探针使用的工作目录，建议选择工作项目之外的空目录，以便控制加载的项目指令。`database` 指定 SQLite 历史文件。相对路径都按 Canary 配置文件所在目录解析。完整字段见 [配置样例](canary.example.toml)。
+`workdir` 指定 `exec` 后端的探针工作目录，建议选择工作项目之外的空目录，以便控制加载的项目指令。App Server 每次采样都在 `/tmp` 下创建独立的临时工作目录，并在采样结束后删除。`database` 指定 SQLite 历史文件。相对路径都按 Canary 配置文件所在目录解析。完整字段见 [配置样例](canary.example.toml)。
 
 ### 定时巡检
 
@@ -33,28 +33,30 @@ timezone = "Asia/Singapore"
 
 ### 通过 codex-proxy-rs 轮询账号
 
-在 CPR 中准备待测组、Canary 专用的 probe 组和 probe 客户端密钥，并取得管理员 API 密钥。把以下表加入同一个 `canary.toml`。名称填写 CPR 中对应记录的完整名称，区分大小写。配置文件含管理员凭证，请只给运行 Canary 的用户读取权限。
+在 CPR 中准备待测组并取得管理员 API 密钥。把以下表加入同一个 `canary.toml`。待测组和漂移组填写 CPR 中对应记录的完整名称，区分大小写。配置文件含管理员凭证，请只给运行 Canary 的用户读取权限。
 
 ```toml
 [cpr]
 base_url = "http://127.0.0.1:8080"
 admin_api_key = "YOUR_ADMIN_API_KEY"
 target_group_name = "Target Accounts"
-probe_group_name = "Canary Probe"
-probe_key_name = "Canary Client"
+probe_prefix = "@canary/probe"
+workers = 1  # 可选，默认同时检查 1 个账号
 # drift_group_name = "Drift Accounts"  # 可选，启用漂移跟踪
 provider_name = "my-cpr"  # 可选，默认 "canary_cpr"
 ```
 
-`base_url` 填 CPR 服务根地址。每轮开始时，Canary 用管理员凭证按名称查询已配置分组和客户端密钥的当前 ID，并读取该密钥的明文供本轮 Codex 会话使用。名称缺失或重名时，本轮在修改 CPR 之前报错。Canary 按需启用 probe 组和密钥，将密钥限定为 probe 组，再分页读取待测分组的全部账号，按当时的状态计数，只将 `normal` 账号排入本轮检测。绑定前会再次检查账号状态，若已发生变化就跳过并继续处理下一个账号。请让一个 Canary 实例独占 probe 组和这把密钥。
+`base_url` 填 CPR 服务根地址。`workers` 是并发检查的账号数上限，接受正整数，默认 1。每个 worker 使用独立的 probe 组和客户端密钥，两者均命名为 `<probe_prefix>:<worker 编号>`，编号从 1 开始。例如 `workers = 2` 时，上述前缀会得到 `@canary/probe:1` 和 `@canary/probe:2`。为每个 Canary 实例选择独占的前缀，并给待测组和漂移组使用不同于这些派生名称的组名。
+
+每轮开始时，Canary 用管理员凭证查找资源，按需创建并启用各 worker 的 probe 组和客户端密钥，将各密钥限定到该 worker 的组。Canary 分页读取待测组的全部账号，按轮初的状态计数，将 `normal` 账号排入本轮检测。绑定前会再次检查账号状态，状态变化的账号会跳过。
 
 `provider_name` 指定 Codex 会话访问 CPR 时使用的自定义 provider。Canary 用这个名称设置 `model_provider` 和对应的 `model_providers` 条目。
 
-账号按顺序检测。切换时先移除 probe 组的残留成员，再将目标账号加入组中，保留账号的其他分组。只有回读到 probe 组恰好包含目标账号一人时，才开始该账号的累计采样。某个账号切换或采样失败会留下错误记录，下一个账号重新切换并核验。最后清理 probe 组；若进程被强制终止，下次切换时也会清理残留。每个账号独立使用 `max_samples` 和提前结束阈值，日志、历史及通知均以邮箱标识账号。CPR 未提供邮箱时，显示“邮箱未提供”。`check` 的退出码取整轮最高值；`run` 在下一周期重新读取账号名单。
+每个 worker 一次只处理一个账号。切换时先移除自身 probe 组的残留成员，再将目标账号加入组中，保留账号的其他分组。只有回读确认组内恰好包含该账号时，才开始逐次采样。每个账号独立使用 `max_samples` 和提前结束阈值。切换或采样失败会留下错误记录，worker 继续处理下一个账号。每个阶段结束后清理 probe 组，进程被强制终止时会在下一轮处理残留。日志、历史及通知均以邮箱标识账号。CPR 未提供邮箱时，显示“邮箱未提供”。`check` 的退出码取整轮最高值，`run` 在下一周期重新读取账号名单。
 
 #### 跟踪漂移账号
 
-在 CPR 中创建漂移组，并把它的名称填入 `[cpr].drift_group_name`。漂移组、待测组和 probe 组分别使用不同的分组。待测账号命中下文任一启用的规则时会转入漂移组。转入和转回都保留该账号的其他分组。
+在 CPR 中创建漂移组，并把它的名称填入 `[cpr].drift_group_name`。待测账号命中下文任一启用的规则时会转入漂移组。转入和转回都保留该账号的其他分组。
 
 每轮先完成待测组巡检并推送该组总结，再复查漂移组中状态为 `normal` 的账号。本轮刚转入漂移组的账号从下一轮开始复查。复查通过并成功移回待测组后，Canary 发送 `recovered` 提醒。仍然漂移或遇到故障的账号留在漂移组，结果记入日志和 SQLite。漂移组只推送恢复事件，`check` 的退出码仍取两个阶段的最高值。
 
@@ -106,7 +108,7 @@ backend = "app-server"
 max_output_chars_per_sample = 1800
 ```
 
-App Server 为每条挑战开启独立临时会话。上限按 Unicode 字符计数，包括数字、分隔符和换行。达到上限时，Canary 请求中断并裁去多出的字符和末尾可能残缺的数字。上游可能在收到请求前继续生成少量内容，因此该配置约束的是本地保留的可见文本。计费 token 和不可见的推理 token 不在该上限内。 [App Server 协议](https://developers.openai.com/codex/app-server/)
+App Server 为每条挑战开启独立临时会话，并在 `thread/start` 发送 `environments: []`，关闭会话的执行环境访问。上限按 Unicode 字符计数，包括数字、分隔符和换行。达到上限时，Canary 请求中断并裁去多出的字符和末尾可能残缺的数字。上游可能在收到请求前继续生成少量内容，因此该配置约束的是本地保留的可见文本。计费 token 和不可见的推理 token 不在该上限内。 [App Server 协议](https://developers.openai.com/codex/app-server/)
 
 建议从 1,800 字符起步，给常规样本留足空间。截断后的数字达到原挑战的校验门槛时，样本仍参与累计评分和提前结束判断。数字不足时按常规样本补采，用尽尝试次数后按有效样本不足判为漂移。检测记录保存是否截断、收到的字符数和实际保留的字符数。
 
@@ -121,7 +123,7 @@ app_server_trace_dir = "logs/app-server"
 
 每次采样在该路径下创建一个独立子目录，其中的 `stdin`、`stdout`、`stderr` 分别保存 Canary 发出的请求和回复、App Server 的协议输出和标准错误。三个文件都按原始字节写入，保留换行和非 UTF-8 内容。没有数据的流对应空文件。
 
-相对路径按配置文件所在目录解析。可以从运行日志或 SQLite 检测记录的 `attempts[].trace_dir` 找到对应采样。记录可能含提示词、路径或上游返回的敏感内容。POSIX 系统上新建的记录文件仅供当前用户读写。
+相对路径按配置文件所在目录解析。可以从运行日志或 SQLite 检测记录的 `attempts[].trace_dir` 找到对应采样。App Server 检测记录的 `workdir` 为临时目录的父目录 `/tmp`，具体目录见交互记录中 `thread/start` 的 `cwd`。记录可能含提示词、路径或上游返回的敏感内容。POSIX 系统上新建的记录文件仅供当前用户读写。
 
 ## 运行
 
@@ -131,7 +133,7 @@ uv run --project canary canary run -c ~/.config/modeltrace-canary/canary.toml
 uv run --project canary canary history -c ~/.config/modeltrace-canary/canary.toml --limit 20
 ```
 
-`check` 立即执行一次，适合验证配置。`run` 在前台等待下一个 cron 时刻，每轮完成后按当前时间计算下一次触发点。巡检串行执行，期间错过的触发点会跳过。可交给系统服务管理器运行。Ctrl+C 或 SIGTERM 会结束监测。`history` 显示最近的检测结果和样本数。三个命令默认都读取当前目录下的 `canary.toml`。
+`check` 立即执行一次，适合验证配置。`run` 在前台等待下一个 cron 时刻，每轮完成后按当前时间计算下一次触发点。巡检轮次依次运行，期间错过的触发点会跳过。可交给系统服务管理器运行。Ctrl+C 或 SIGTERM 会结束监测。`history` 显示最近的检测结果和样本数。三个命令默认都读取当前目录下的 `canary.toml`。
 
 ## 检测结果
 

@@ -31,7 +31,7 @@ def now() -> str:
 async def codex_version(config: Config) -> str | None:
     try:
         process = await asyncio.create_subprocess_exec(
-            "codex", "--version", cwd=config.workdir,
+            "codex", "--version", cwd=config.workdir if config.backend == "exec" else None,
             env={**os.environ, "CODEX_HOME": str(config.codex_home)},
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
@@ -221,49 +221,74 @@ async def route_account_result(
     return replace(event, batch=replace(event.batch, action=action))
 
 
+async def run_probe_workers(
+    routes: list[CprRound], accounts: list[CprAccount],
+    inspect_account: Callable[[CprRound, CprAccount], Awaitable[None]],
+) -> None:
+    # A worker takes the next account synchronously, then owns it through the whole check.
+    pending = iter(accounts)
+
+    async def worker(route: CprRound) -> None:
+        for account in pending:
+            await inspect_account(route, account)
+
+    async with asyncio.TaskGroup() as tasks:
+        for route in routes[:len(accounts)]:
+            tasks.create_task(worker(route), name=route.probe_name)
+
+
 async def inspect_cpr_group(
-    client: CprClient, route: CprRound, source_group_id: str, config: Config, detector: Detector,
+    client: CprClient, routes: list[CprRound], source_group_id: str, config: Config, detector: Detector,
     version: str | None, summary: RoundSummary, inspected: set[str],
 ) -> None:
-    recovery = source_group_id == route.drift_group_id
+    recovery = source_group_id == routes[0].drift_group_id
     try:
         members = await client.members(source_group_id)
     except CprError as exc:
         await cpr_round_failure(config, detector, version, summary, RoundFailure.PREPARE, exc, recovery=recovery)
         return
     summary.account_statuses = Counter(account.status for account in members)
-    accounts = [account for account in members if account.status == "normal" and account.id not in inspected]
+    accounts = []
+    for account in members:
+        if account.status == "normal" and account.id not in inspected:
+            inspected.add(account.id)
+            accounts.append(account)
     summary.planned = len(accounts)
     logger.info("本轮 CPR 分组 {} 中有 {} 个待检查账号", summary.target_group_name, len(accounts))
-    try:
-        for account in accounts:
-            switching_at = now()
-            inspected.add(account.id)
-            logger.info("切换 CPR 账号 {}", account.display_email)
-            try:
-                if not await client.select(account.id, route, source_group_id):
-                    logger.info("跳过 CPR 账号 {}，状态已变更", account.display_email)
-                    summary.skipped += 1
-                    continue
-            except CprError as exc:
-                event = finish_check(config, detector, version, switching_at, [], None, str(exc), account)
-            else:
-                event = await sample_account(config, detector, version, route=route, account=account, recovery=recovery)
 
-            summary.counts[event.kind] += 1
-            event = await route_account_result(route, source_group_id, account, event, client.move, config.database)
-            move_failed = event.batch.action is not None and event.batch.action.status == "failed"
-            if move_failed:
-                summary.errors.append(f"{account.display_email} · {event.batch.action.detail}")
-            if not recovery or event.kind == EventType.RECOVERED:
-                await notify(config.notifications, event)
-                if move_failed and event.kind != EventType.CHECK_FAILED:
-                    await notify(config.notifications, replace(event, kind=EventType.CHECK_FAILED))
-    finally:
+    async def inspect_account(route: CprRound, account: CprAccount) -> None:
+        switching_at = now()
+        logger.info("{} 切换 CPR 账号 {}", route.probe_name, account.display_email)
         try:
-            await client.clear(route.probe_group_id)
+            if not await client.select(account.id, route, source_group_id):
+                logger.info("跳过 CPR 账号 {}，状态已变更", account.display_email)
+                summary.skipped += 1
+                return
         except CprError as exc:
-            await cpr_round_failure(config, detector, version, summary, RoundFailure.CLEANUP, exc, recovery=recovery)
+            event = finish_check(config, detector, version, switching_at, [], None, str(exc), account)
+        else:
+            event = await sample_account(config, detector, version, route=route, account=account, recovery=recovery)
+
+        summary.counts[event.kind] += 1
+        event = await route_account_result(route, source_group_id, account, event, client.move, config.database)
+        move_failed = event.batch.action is not None and event.batch.action.status == "failed"
+        if move_failed:
+            summary.errors.append(f"{account.display_email} · {event.batch.action.detail}")
+        if not recovery or event.kind == EventType.RECOVERED:
+            await notify(config.notifications, event)
+            if move_failed and event.kind != EventType.CHECK_FAILED:
+                await notify(config.notifications, replace(event, kind=EventType.CHECK_FAILED))
+
+    try:
+        await run_probe_workers(routes, accounts, inspect_account)
+    finally:
+        for route in routes[:len(accounts)]:
+            try:
+                await client.clear(route.probe_group_id)
+            except CprError as exc:
+                failure = CprError(f"{route.probe_name} · {exc}")
+                await cpr_round_failure(config, detector, version, summary, RoundFailure.CLEANUP, failure,
+                                        recovery=recovery)
 
 
 async def report_summary(config: Config, summary: RoundSummary) -> None:
@@ -287,24 +312,26 @@ async def check(config: Config, detector: Detector) -> int:
 
     async with CprClient(config.cpr) as client:
         try:
-            route = await client.prepare()
+            routes = await client.prepare()
         except CprError as exc:
             await cpr_round_failure(config, detector, version, summary, RoundFailure.PREPARE, exc, recovery=False)
             await report_summary(config, summary)
             return summary.exit_code
 
         inspected: set[str] = set()
-        await inspect_cpr_group(client, route, route.target_group_id, config, detector, version, summary, inspected)
+        await inspect_cpr_group(client, routes, routes[0].target_group_id, config, detector, version, summary, inspected)
         await report_summary(config, summary)
-        if route.drift_group_id is None:
+        drift_group_id = routes[0].drift_group_id
+        if drift_group_id is None:
             return summary.exit_code
         recovery = RoundSummary(config.model, timezone=config.timezone, target_group_name=config.cpr.drift_group_name)
-        await inspect_cpr_group(client, route, route.drift_group_id, config, detector, version, recovery, inspected)
+        await inspect_cpr_group(client, routes, drift_group_id, config, detector, version, recovery, inspected)
         return max(summary.exit_code, recovery.exit_code)
 
 
 async def monitor(config: Config, *, once: bool) -> int:
-    config.workdir.mkdir(parents=True, exist_ok=True)
+    if config.backend == "exec":
+        config.workdir.mkdir(parents=True, exist_ok=True)
     prepare_database(config.database)
     detector = Detector()
     if once:

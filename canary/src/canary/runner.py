@@ -81,7 +81,7 @@ async def run_probe(
             env[_CPR_PROBE_ENV] = cpr.probe_api_key
         if backend == "app-server":
             return await run_app_server(
-                command=command, env=env, cwd=cwd, prompt=prompt, model=model, effort=effort,
+                command=command, env=env, prompt=prompt, model=model, effort=effort,
                 provider_name=cpr.config.provider_name if cpr else None,
                 max_output_chars=max_output_chars_per_sample, timeout_seconds=timeout_seconds,
                 trace_dir=trace_dir, rules=rules,

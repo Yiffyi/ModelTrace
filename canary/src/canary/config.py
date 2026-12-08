@@ -57,11 +57,14 @@ class FeishuConfig:
 class CprConfig:
     base_url: str
     admin_api_key: str = field(repr=False)
-    probe_group_name: str
+    probe_prefix: str
     target_group_name: str
-    probe_key_name: str
     provider_name: str = "canary_cpr"
     drift_group_name: str | None = None
+    workers: int = 1
+
+    def probe_name(self, worker: int) -> str:
+        return f"{self.probe_prefix}:{worker}"
 
 
 def _notification_config(value: object) -> BarkConfig | FeishuConfig:
@@ -110,19 +113,35 @@ def _cpr_config(value: object) -> CprConfig:
         raise ConfigError(f"missing required fields: {', '.join(sorted(required - value.keys()))}")
     if value.keys() - allowed:
         raise ConfigError(f"unknown field (allowed: {', '.join(sorted(allowed))})")
-    values = {key: _config_text(value[key], key) for key in value}
+    workers = value.get("workers", CprConfig.workers)
+    if type(workers) is not int or workers < 1:
+        raise ConfigError("workers must be a positive integer")
+    values = {key: _config_text(value[key], key) for key in value if key != "workers"}
     admin_api_key = values["admin_api_key"]
     if not admin_api_key.isascii() or any(char.isspace() for char in admin_api_key):
         raise ConfigError("admin_api_key must contain only ASCII characters without whitespace")
-    group_fields = ("probe_group_name", "target_group_name", "drift_group_name")
-    group_names = [values[key] for key in group_fields if key in values]
-    if len(set(group_names)) != len(group_names):
-        raise ConfigError(f"{', '.join(group_fields)} must be different")
+    if values["probe_prefix"] != values["probe_prefix"].lstrip():
+        raise ConfigError("probe_prefix must start with a non-whitespace character")
+    if values["target_group_name"] == values.get("drift_group_name"):
+        raise ConfigError("target_group_name and drift_group_name must be different")
     parts = urlsplit(_http_url(values["base_url"], "base_url"))
     if parts.path.rstrip("/").endswith("/v1"):
         raise ConfigError("base_url must point to the CPR root without the /v1 suffix")
     values["base_url"] = parts.geturl().rstrip("/")
-    return CprConfig(**values)
+    config = CprConfig(**values, workers=workers)
+    for key in ("target_group_name", "drift_group_name"):
+        name = values.get(key, "")
+        prefix, _, suffix = name.rpartition(":")
+        if (
+            prefix == config.probe_prefix
+            and len(suffix) <= len(str(workers))
+            and suffix.isascii()
+            and suffix.isdecimal()
+        ):
+            worker = int(suffix)
+            if 1 <= worker <= workers and config.probe_name(worker) == name:
+                raise ConfigError(f"{key} conflicts with a configured probe group")
+    return config
 
 
 def _rules_config(value: object) -> tuple[str, ...]:

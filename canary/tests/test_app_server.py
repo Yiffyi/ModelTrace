@@ -107,7 +107,7 @@ class AppServerProcessTest(unittest.IsolatedAsyncioTestCase):
 
     async def run_child(self, script, *args, timeout_seconds=10, rules=()):
         return await run_app_server(
-            command=[sys.executable, "-c", dedent(script), *args], env=os.environ.copy(), cwd=self.root,
+            command=[sys.executable, "-c", dedent(script), str(self.root), *args], env=os.environ.copy(),
             prompt="挑战内容", model="local-test-model", effort="low", provider_name=None,
             max_output_chars=None, timeout_seconds=timeout_seconds, trace_dir=self.trace_dir, rules=rules,
         )
@@ -121,7 +121,9 @@ class AppServerProcessTest(unittest.IsolatedAsyncioTestCase):
                 import sys
                 from pathlib import Path
 
-                Path("received").write_bytes(sys.stdin.buffer.readline())
+                root = Path(sys.argv[1])
+                (root / "cwd").write_text(str(Path.cwd()), encoding="utf-8")
+                (root / "received").write_bytes(sys.stdin.buffer.readline())
                 sys.stderr.buffer.write(b"diagnostics\xff\r\n" * 1000)
                 sys.stderr.buffer.flush()
                 sys.stdout.buffer.write(b" \tinvalid JSON \xff\r\ntrailing stdout without newline")
@@ -135,40 +137,48 @@ class AppServerProcessTest(unittest.IsolatedAsyncioTestCase):
             "stderr": b"diagnostics\xff\r\n" * 1000,
         })
         self.assertEqual(json.loads(streams["stdin"])["method"], "initialize")
+        self.assertFalse(Path((self.root / "cwd").read_text(encoding="utf-8")).exists())
         if os.name == "posix":
             for name in streams:
                 with self.subTest(stream=name):
                     self.assertEqual(stat.S_IMODE((self.trace_dir / name).stat().st_mode), 0o600)
 
-    async def run_turn(self, events, *, timeout_seconds=10, rules=(), stderr=""):
+    async def run_turn(self, events, *, timeout_seconds=10, rules=(), stderr="", environments=()):
         return await self.run_child(r"""
             import json
             import sys
             from pathlib import Path
 
+            root = Path(sys.argv[1])
+            cwd = Path.cwd()
+            (root / "cwd").write_text(str(cwd), encoding="utf-8")
+            (root / "initial-entries").write_text(json.dumps(list(map(str, cwd.iterdir()))), encoding="utf-8")
+
             def send(message):
                 line = json.dumps(message).encode() + b"  \r\n"
-                with Path("sent").open("ab") as sent:
+                with (root / "sent").open("ab") as sent:
                     sent.write(line)
                 sys.stdout.buffer.write(line)
                 sys.stdout.buffer.flush()
 
-            with Path("received").open("wb") as received:
+            with (root / "received").open("wb") as received:
                 for line in sys.stdin.buffer:
                     received.write(line)
                     request = json.loads(line)
                     if request["method"] == "initialize":
                         send({"id": request["id"], "result": {}})
                     elif request["method"] == "thread/start":
-                        send({"id": request["id"], "result": {"thread": {"id": "probe-thread"}}})
+                        send({"id": request["id"], "result": {"thread": {
+                            "id": "probe-thread", "environments": json.loads(sys.argv[4]),
+                        }}})
                     elif request["method"] == "turn/start":
                         send({"id": request["id"], "result": {"turn": {"id": "probe-turn"}}})
-                        sys.stderr.write(sys.argv[2])
+                        sys.stderr.write(sys.argv[3])
                         sys.stderr.flush()
-                        for packet in json.loads(sys.argv[1]):
+                        for packet in json.loads(sys.argv[2]):
                             send(packet)
             send({"method": "late/notification"})
-        """, json.dumps(events), stderr, timeout_seconds=timeout_seconds, rules=rules)
+        """, json.dumps(events), stderr, json.dumps(environments), timeout_seconds=timeout_seconds, rules=rules)
 
     async def test_rule_match_stops_at_the_first_overload_retry_for_the_active_turn(self):
         error = {
@@ -201,6 +211,47 @@ class AppServerProcessTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(streams["stdout"], (self.root / "sent").read_bytes())
         self.assertIn(b"late/notification", streams["stdout"])
         self.assertEqual(streams["stderr"], b"")
+        cwd = Path((self.root / "cwd").read_text(encoding="utf-8"))
+        requests = {packet["method"]: packet["params"] for packet in map(json.loads, streams["stdin"].splitlines())}
+        self.assertEqual(cwd.parent, Path("/tmp").resolve())
+        self.assertNotIn("canary-", cwd.name)
+        self.assertEqual(json.loads((self.root / "initial-entries").read_text(encoding="utf-8")), [])
+        self.assertFalse(cwd.exists())
+        self.assertEqual(requests["initialize"]["capabilities"], {"experimentalApi": True})
+        client_info = requests["initialize"]["clientInfo"]
+        self.assertRegex(client_info["name"], r"\A[0-9a-f]+\Z")
+        self.assertRegex(client_info["version"], r"\A[0-9]+\.[0-9]+\.[0-9]+\Z")
+        self.assertEqual(Path(requests["thread/start"]["cwd"]).resolve(), cwd)
+        self.assertEqual(requests["thread/start"]["environments"], [])
+
+    async def test_unverified_thread_environment_prevents_the_turn(self):
+        with self.assertRaisesRegex(ProbeError, "empty thread environment list"):
+            await self.run_turn([], environments=[{"environmentId": "local"}])
+
+        requests = [json.loads(line)["method"] for line in self.read_trace()["stdin"].splitlines()]
+        self.assertEqual(requests, ["initialize", "initialized", "thread/start"])
+
+    async def test_cancelled_probe_removes_its_working_directory(self):
+        cwd_file = self.root / "cwd"
+        task = asyncio.create_task(self.run_child("""
+            import sys
+            from pathlib import Path
+
+            Path(sys.argv[1], "cwd").write_text(str(Path.cwd()), encoding="utf-8")
+            sys.stdin.buffer.read()
+        """))
+        try:
+            async with asyncio.timeout(5):
+                while not cwd_file.exists() or cwd_file.stat().st_size == 0:
+                    await asyncio.sleep(0.01)
+            cwd = Path(cwd_file.read_text(encoding="utf-8"))
+            self.assertTrue(cwd.is_dir())
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        self.assertFalse(cwd.exists())
 
     async def test_timeout_keeps_only_complete_numbers_from_an_unfinished_final_item(self):
         output = await self.run_turn([
