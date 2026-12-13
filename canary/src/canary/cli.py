@@ -92,13 +92,14 @@ def print_history(rows: list[sqlite3.Row]) -> None:
     if not rows:
         typer.echo("暂无巡检记录。")
         return
-    table = Table("ID", "开始 (UTC)", "模型 / 强度", "结果", "候选 / 诊断")
+    table = Table("ID", "开始 (UTC)", "模型 / 强度", "结果")
+    table.add_column("候选 / 诊断", overflow="fold")
     show_accounts = any(row["has_account"] for row in rows)
     if show_accounts:
         table.add_column("CPR 账号", overflow="fold")
     for row_id, start, model, effort, outcome, score_json, error, has_account, account_email in rows:
         score = json.loads(score_json) if score_json else None
-        detail = error or ""
+        details = []
         if score:
             detail = "无有效样本"
             if score["prediction"] is not None:
@@ -109,7 +110,13 @@ def print_history(rows: list[sqlite3.Row]) -> None:
                 detail += " · 阈值确认"
             if score["reason"]:
                 detail += f" · {score['reason']}"
-        cells = [str(row_id), start, Text(f"{model} / {effort}"), outcome, Text(detail)]
+            details.append(detail)
+        if outcome == "responsive":
+            outcome = "响应正常"
+            details.append("快速检查 · 已收到可见回复")
+        if error:
+            details.append(error)
+        cells = [str(row_id), start, Text(f"{model} / {effort}"), outcome, Text("\n".join(details))]
         if show_accounts:
             cells.append(Text((account_email or MISSING_ACCOUNT_EMAIL) if has_account else ""))
         table.add_row(*cells)

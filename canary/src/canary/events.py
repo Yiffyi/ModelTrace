@@ -21,6 +21,7 @@ class EventType(StrEnum):
     DRIFT_CONFIRMED = "drift_confirmed"
     CHECK_FAILED = "check_failed"
     MATCHED = "matched"
+    RESPONSIVE = "responsive"
     RECOVERED = "recovered"
     ROUND_SUMMARY = "round_summary"
 
@@ -47,6 +48,17 @@ class BatchResult:
     error: str | None
     account: CprAccount | None = None
     action: CheckAction | None = None
+    quick: bool = False
+
+    @property
+    def outcome(self) -> str:
+        if self.action and self.action.rule_id == "effort_unsupported":
+            return "mismatch"
+        if self.score is not None:
+            return self.score["outcome"]
+        if self.quick and self.error is None:
+            return "responsive"
+        return "error"
 
 
 @dataclass(frozen=True)
@@ -85,23 +97,26 @@ type NotificationEvent = CheckEvent | RoundSummary
 
 
 def build_event(expected_model: str, batch: BatchResult, *, timezone: ZoneInfo = _UTC_ZONE) -> CheckEvent:
-    if batch.score is None:
-        kind = EventType.CHECK_FAILED
-    elif batch.score["outcome"] == "match":
-        kind = EventType.MATCHED
-    else:
-        kind = EventType.DRIFT_CONFIRMED
+    kind = _EVENT_OUTCOMES[batch.outcome]
     return CheckEvent(kind, expected_model, batch, timezone=timezone)
 
 
 _TITLES = {
     EventType.MATCHED: "🟢 Canary 指纹匹配",
+    EventType.RESPONSIVE: "🟢 Canary 响应正常",
     EventType.RECOVERED: "🟢 Canary 账号恢复",
     EventType.DRIFT_CONFIRMED: "🔴 Canary 指纹漂移",
     EventType.CHECK_FAILED: "🔴 Canary 巡检失败",
 }
+_EVENT_OUTCOMES = {
+    "match": EventType.MATCHED,
+    "mismatch": EventType.DRIFT_CONFIRMED,
+    "error": EventType.CHECK_FAILED,
+    "responsive": EventType.RESPONSIVE,
+}
 _OUTCOME_LABELS = {
     EventType.MATCHED: "匹配",
+    EventType.RESPONSIVE: "响应正常",
     EventType.DRIFT_CONFIRMED: "漂移",
     EventType.CHECK_FAILED: "故障",
 }
@@ -137,7 +152,9 @@ def _format_time(time: datetime, timezone: ZoneInfo) -> str:
 
 def _format_round_summary(event: RoundSummary) -> tuple[str, str]:
     checked = sum(event.counts[kind] for kind in _OUTCOME_LABELS)
-    label = f"匹配 {event.counts[EventType.MATCHED]}/{checked}"
+    matched = event.counts[EventType.MATCHED]
+    responsive = event.counts[EventType.RESPONSIVE]
+    label = f"通过 {matched + responsive}/{checked}" if responsive else f"匹配 {matched}/{checked}"
     if event.failure is not None:
         color, label = "🔴", _ROUND_FAILURE_LABELS[event.failure]
     elif event.errors or event.counts[EventType.CHECK_FAILED] or event.counts[EventType.DRIFT_CONFIRMED]:
@@ -172,7 +189,11 @@ def _format_round_summary(event: RoundSummary) -> tuple[str, str]:
             )
             lines.extend("- " + " · ".join(pair) for pair in batched(status_counts, 2))
 
-    counts = " · ".join(f"{label} {event.counts[kind]}/{checked}" for kind, label in _OUTCOME_LABELS.items())
+    counts = " · ".join(
+        f"{label} {event.counts[kind]}/{checked}"
+        for kind, label in _OUTCOME_LABELS.items()
+        if kind != EventType.RESPONSIVE or responsive
+    )
     lines.extend((
         "", "**本轮结果**", "",
         f"- 待测账号 {planned} · 已检查 {checked} · 跳过 {event.skipped}",
@@ -202,9 +223,15 @@ def format_message(event: NotificationEvent) -> tuple[str, str]:
             lines.append(f"- **处置** {_error_detail(batch.action.detail)}")
 
     score = batch.score
-    if score is None:
+    title = _TITLES[event.kind]
+    if event.kind == EventType.RESPONSIVE:
+        lines.append("- **快速检查** 已收到可见回复")
+    elif event.kind == EventType.DRIFT_CONFIRMED and batch.action and batch.action.rule_id == "effort_unsupported":
+        title = "🔴 Canary 账号漂移"
+        lines.append(f"- **漂移原因** {_error_detail(batch.error or batch.action.reason)}")
+    elif batch.error or score is None:
         lines.append(f"- **故障详情** {_error_detail(batch.error or '采样失败')}")
-    else:
+    if score is not None:
         samples = str(score["sample_count"])
         if (maximum := score.get("max_samples")) is not None:
             samples += f"/{maximum}"
@@ -216,7 +243,7 @@ def format_message(event: NotificationEvent) -> tuple[str, str]:
             lines.append(f"- **第一候选** {_markdown_text(prediction)}（{probability:.1%}）")
         if score["reason"] == "accepted_model_pattern":
             lines.append("- **匹配依据** 第一候选符合宽容模式正则")
-        if event.kind == EventType.DRIFT_CONFIRMED:
+        if event.kind == EventType.DRIFT_CONFIRMED and score["outcome"] == "mismatch":
             if score["reason"] == "insufficient_samples":
                 reason = "样本不足"
             elif not score["expected_model_in_bank"]:
@@ -224,4 +251,4 @@ def format_message(event: NotificationEvent) -> tuple[str, str]:
             else:
                 reason = "第一候选与预期模型不同"
             lines.append(f"- **漂移原因** {reason}")
-    return _TITLES[event.kind], "\n".join(lines)
+    return title, "\n".join(lines)

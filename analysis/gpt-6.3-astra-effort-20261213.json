@@ -1,0 +1,172 @@
+{
+  "start": "2026-12-13T11:21:35.533726+00:00",
+  "model": "gpt-6.3-astra",
+  "results": [
+    {
+      "group": "pro100",
+      "sample": 1,
+      "calls": [
+        {
+          "effort": "low",
+          "http": 200,
+          "event": "response.completed",
+          "response_model": "gpt-6.3-astra"
+        },
+        {
+          "effort": "disabled",
+          "http": 200,
+          "event": "response.completed",
+          "response_model": "gpt-6.3-astra"
+        }
+      ],
+      "binding_verified_after": true
+    },
+    {
+      "group": "trash",
+      "sample": 1,
+      "calls": [
+        {
+          "effort": "low",
+          "http": 200,
+          "event": "response.failed",
+          "response_model": "gpt-6.3-astra",
+          "error_code": "server_error",
+          "error_type": "service_unavailable_error",
+          "error_message": "Our servers are currently overloaded. Please try again later."
+        },
+        {
+          "effort": "disabled",
+          "http": 200,
+          "event": "response.failed",
+          "error_code": "unsupported_value",
+          "error_type": "invalid_request_error",
+          "error_param": "reasoning.effort",
+          "error_message": "Unsupported value: 'disabled' is not supported with the 'gpt-6.3-astra' model. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'."
+        },
+        {
+          "effort": "disabled",
+          "http": 400,
+          "error_code": "unsupported_value",
+          "error_type": "invalid_request_error",
+          "error_param": "reasoning.effort",
+          "error_message": "Unsupported value: 'disabled' is not supported with the 'gpt-6.3-astra' model. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'."
+        }
+      ],
+      "binding_verified_after": true
+    },
+    {
+      "group": "pro100",
+      "sample": 2,
+      "calls": [
+        {
+          "effort": "disabled",
+          "http": 200,
+          "event": "response.completed",
+          "response_model": "gpt-6.3-astra"
+        },
+        {
+          "effort": "low",
+          "http": 200,
+          "event": "response.completed",
+          "response_model": "gpt-6.3-astra"
+        }
+      ],
+      "binding_verified_after": true
+    },
+    {
+      "group": "trash",
+      "sample": 2,
+      "calls": [
+        {
+          "effort": "disabled",
+          "http": 400,
+          "error_code": "unsupported_value",
+          "error_type": "invalid_request_error",
+          "error_param": "reasoning.effort",
+          "error_message": "Unsupported value: 'disabled' is not supported with the 'gpt-6.3-astra' model. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'."
+        },
+        {
+          "effort": "low",
+          "http": 200,
+          "event": "response.failed",
+          "response_model": "gpt-6.3-astra",
+          "error_code": "server_error",
+          "error_type": "service_unavailable_error",
+          "error_message": "Our servers are currently overloaded. Please try again later."
+        },
+        {
+          "effort": "disabled",
+          "http": 200,
+          "event": "response.failed",
+          "error_code": "unsupported_value",
+          "error_type": "invalid_request_error",
+          "error_param": "reasoning.effort",
+          "error_message": "Unsupported value: 'disabled' is not supported with the 'gpt-6.3-astra' model. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'."
+        }
+      ],
+      "binding_verified_after": true
+    },
+    {
+      "group": "pro100",
+      "sample": 3,
+      "calls": [
+        {
+          "effort": "low",
+          "http": 200,
+          "event": "response.completed",
+          "response_model": "gpt-6.3-astra"
+        },
+        {
+          "effort": "disabled",
+          "http": 200,
+          "event": "response.completed",
+          "response_model": "gpt-6.3-astra"
+        }
+      ],
+      "binding_verified_after": true
+    },
+    {
+      "group": "trash",
+      "sample": 3,
+      "calls": [
+        {
+          "effort": "low",
+          "http": 200,
+          "event": "response.completed",
+          "response_model": "gpt-6.3-astra"
+        },
+        {
+          "effort": "disabled",
+          "http": 200,
+          "event": "response.failed",
+          "error_code": "unsupported_value",
+          "error_type": "invalid_request_error",
+          "error_param": "reasoning.effort",
+          "error_message": "Unsupported value: 'disabled' is not supported with the 'gpt-6.3-astra' model. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'."
+        },
+        {
+          "effort": "disabled",
+          "http": 200,
+          "event": "response.failed",
+          "error_code": "unsupported_value",
+          "error_type": "invalid_request_error",
+          "error_param": "reasoning.effort",
+          "error_message": "Unsupported value: 'disabled' is not supported with the 'gpt-6.3-astra' model. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'."
+        }
+      ],
+      "binding_verified_after": true
+    }
+  ],
+  "probe_removed": true,
+  "finish": "2026-12-13T11:23:10.000512+00:00",
+  "method": {
+    "route": "POST /v1/responses via CPR",
+    "selection": "3 randomly selected normal accounts per group, excluding memberships shared between the two groups",
+    "input": "Reply with OK.",
+    "instructions": "Answer briefly.",
+    "store": false,
+    "stream": true,
+    "fresh_request_each_time": true,
+    "retry": "repeat disabled once on explicit rejection"
+  }
+}

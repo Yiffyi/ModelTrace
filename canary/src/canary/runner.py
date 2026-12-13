@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .app_server import run_app_server
 from .cpr import CprRound
-from .probe import InvalidSample, ProbeError, ProbeOutput, diagnostic
+from .probe import InvalidSample, ProbeError, ProbeOutput, check_probe_rules, diagnostic
 
 
 _CPR_PROBE_ENV = "CANARY_CPR_PROBE_API_KEY"
@@ -28,12 +28,18 @@ async def run_probe(
     max_output_chars_per_sample: int | None = None,
     trace_dir: Path | None = None,
     rules: tuple[str, ...] = (),
+    stop_on_output: bool = False,
+    keep_full_reply: bool = False,
 ) -> ProbeOutput:
+    if stop_on_output and keep_full_reply:
+        raise ProbeError("stop_on_output and keep_full_reply are mutually exclusive")
     if backend == "app-server":
         if profile is not None:
             raise ProbeError("Configure app-server through its dedicated CODEX_HOME/config.toml")
         command = ["codex", "app-server", "--stdio"]
     elif backend == "exec":
+        if stop_on_output:
+            raise ProbeError("stop_on_output requires the app-server backend")
         if max_output_chars_per_sample is not None:
             raise ProbeError("max_output_chars_per_sample requires the app-server backend")
         command = ["codex", "exec", "--ephemeral", "--json", "--skip-git-repo-check",
@@ -84,7 +90,7 @@ async def run_probe(
                 command=command, env=env, prompt=prompt, model=model, effort=effort,
                 provider_name=cpr.config.provider_name if cpr else None,
                 max_output_chars=max_output_chars_per_sample, timeout_seconds=timeout_seconds,
-                trace_dir=trace_dir, rules=rules,
+                trace_dir=trace_dir, rules=rules, stop_on_output=stop_on_output, keep_full_reply=keep_full_reply,
             )
         process = await asyncio.create_subprocess_exec(
             *command,
@@ -120,9 +126,9 @@ async def run_probe(
         if isinstance(exc, asyncio.CancelledError):
             raise
         returncode = 0 if process.returncode == killed_status else process.returncode
-        return _probe_output(stdout, stderr, returncode, timed_out=True)
+        return _probe_output(stdout, stderr, returncode, timed_out=True, effort=effort, rules=rules)
 
-    return _probe_output(stdout, stderr, process.returncode)
+    return _probe_output(stdout, stderr, process.returncode, effort=effort, rules=rules)
 
 
 def _event_message(event: object) -> str | None:
@@ -130,7 +136,10 @@ def _event_message(event: object) -> str | None:
     return message if isinstance(message, str) else None
 
 
-def _probe_output(stdout: bytes, stderr: bytes, returncode: int | None, *, timed_out: bool = False) -> ProbeOutput:
+def _probe_output(
+    stdout: bytes, stderr: bytes, returncode: int | None, *, timed_out: bool = False, effort: str = "",
+    rules: tuple[str, ...] = (),
+) -> ProbeOutput:
     thread_started = turn_started = turn_completed = False
     unsupported_item = False
     final_message = None
@@ -165,8 +174,10 @@ def _probe_output(stdout: bytes, stderr: bytes, returncode: int | None, *, timed
                     raise ProbeError("Expected one completed Codex turn")
                 turn_completed = True
             case "turn.failed":
-                detail = _event_message(event.get("error")) or reported_error
-                raise diagnostic("Codex turn failed", detail)
+                error = event.get("error")
+                detail = _event_message(error)
+                check_probe_rules(rules, error if detail else {"message": reported_error}, effort)
+                raise diagnostic("Codex turn failed", detail or reported_error)
             case "error":
                 reported_error = _event_message(event) or reported_error or ""
             case "item.started" | "item.updated" | "item.completed":
@@ -192,6 +203,8 @@ def _probe_output(stdout: bytes, stderr: bytes, returncode: int | None, *, timed
                 raise ProbeError(f"Unsupported Codex event on line {line_number}")
 
     if returncode != 0:
+        if reported_error:
+            check_probe_rules(rules, {"message": reported_error}, effort)
         detail = reported_error or stderr.decode("utf-8", errors="replace")
         raise diagnostic(f"Codex exited with status {returncode}", detail)
     if not turn_completed and not timed_out:

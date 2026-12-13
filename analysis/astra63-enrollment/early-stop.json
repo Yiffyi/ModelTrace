@@ -1,0 +1,55 @@
+{
+  "requested_model": "gpt-6.3-astra",
+  "max_samples": 3,
+  "early_stop_probability": 0.9,
+  "results": [
+    {
+      "account": "holdout-1",
+      "available": 3,
+      "used": 2,
+      "prediction": "gpt-6.3-astra",
+      "probability": 0.9298656885560921,
+      "above_threshold": true
+    },
+    {
+      "account": "holdout-2",
+      "available": 2,
+      "used": 2,
+      "prediction": "gpt-6.3-astra",
+      "probability": 0.8043096340908009,
+      "above_threshold": false
+    },
+    {
+      "account": "holdout-3",
+      "available": 2,
+      "used": 2,
+      "prediction": "gpt-6.3-astra",
+      "probability": 0.9091165737315837,
+      "above_threshold": true
+    },
+    {
+      "account": "holdout-4",
+      "available": 2,
+      "used": 2,
+      "prediction": "gpt-6.3-astra",
+      "probability": 0.628425288584401,
+      "above_threshold": false
+    },
+    {
+      "account": "holdout-5",
+      "available": 2,
+      "used": 2,
+      "prediction": "gpt-6.3-astra",
+      "probability": 0.8753473342034358,
+      "above_threshold": false
+    },
+    {
+      "account": "holdout-6",
+      "available": 2,
+      "used": 2,
+      "prediction": "gpt-6.3-astra",
+      "probability": 0.5342922826809147,
+      "above_threshold": false
+    }
+  ]
+}

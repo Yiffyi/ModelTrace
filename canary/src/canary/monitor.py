@@ -1,5 +1,7 @@
 import asyncio
 import os
+import random
+import re
 from collections import Counter
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import replace
@@ -9,12 +11,13 @@ from pathlib import Path
 
 from loguru import logger
 
+from .collection import append_fingerprint_sample
 from .config import Config, next_run_time
 from .cpr import CprAccount, CprClient, CprError, CprRound
-from .detection import DetectionResult, Detector, Sample
+from .detection import Challenge, DetectionResult, Detector, Sample
 from .events import CheckAction, CheckEvent, EventType, RoundFailure, RoundSummary, build_event
 from .notifiers import notify
-from .probe import InvalidSample, ProbeError, ProbeRuleMatch
+from .probe import InvalidSample, ProbeError, ProbeOutput, ProbeRuleMatch
 from .rules import CheckScored, evaluate
 from .runner import run_probe
 from .storage import finish_action, prepare_database, record_check
@@ -54,43 +57,66 @@ async def codex_version(config: Config) -> str | None:
             await process.wait()
 
 
+async def request_challenge(
+    config: Config, challenge: Challenge, attempts: list[dict], route: CprRound | None,
+    *, quick: bool = False, keep_reply: bool = False,
+) -> tuple[ProbeOutput, dict]:
+    attempt = {"id": challenge["id"], "expected_count": challenge["expected_count"], "backend": config.backend}
+    if quick:
+        attempt["kind"] = "quick"
+    attempts.append(attempt)
+    trace_dir = None
+    if config.app_server_trace_dir is not None:
+        trace_dir = config.app_server_trace_dir / f"{utc_now():%Y%m%dT%H%M%S%fZ}-{challenge['id']}"
+        attempt["trace_dir"] = str(trace_dir)
+    limit = None if quick or keep_reply else config.max_output_chars_per_sample
+    if limit is not None:
+        attempt["max_output_chars_per_sample"] = limit
+    try:
+        output = await run_probe(
+            challenge["prompt"], codex_home=config.codex_home, cwd=config.workdir,
+            model=config.model, effort=config.effort, profile=config.profile, backend=config.backend,
+            timeout_seconds=config.timeout_seconds, cpr=route, max_output_chars_per_sample=limit,
+            trace_dir=trace_dir, rules=config.rules, stop_on_output=quick, keep_full_reply=keep_reply,
+        )
+    except ProbeError as exc:
+        attempt.update(accepted=False, error=str(exc))
+        if isinstance(exc, ProbeRuleMatch):
+            attempt["rule_evidence"] = exc.evidence
+        raise
+    if output.received_chars is not None:
+        attempt.update(received_chars=output.received_chars, kept_chars=len(output.text), truncated=output.truncated)
+    if output.timed_out:
+        attempt["timed_out"] = True
+    return output, attempt
+
+
 async def valid_samples(
     config: Config, detector: Detector, attempts: list[dict], route: CprRound | None,
+    keep_reply: bool, account: CprAccount | None, version: str | None,
 ) -> AsyncIterator[Sample]:
     budget = 2 * config.max_samples
-    # Draw small packets to vary the prompts without preparing the entire budget.
     packets = (detector.generate_challenges(min(3, budget - start)) for start in range(0, budget, 3))
     for challenge in chain.from_iterable(packets):
-        attempt = {"id": challenge["id"], "expected_count": challenge["expected_count"], "backend": config.backend}
-        trace_dir = None
-        if config.app_server_trace_dir is not None:
-            trace_dir = config.app_server_trace_dir / f"{utc_now():%Y%m%dT%H%M%S%fZ}-{challenge['id']}"
-            attempt["trace_dir"] = str(trace_dir)
-        if config.max_output_chars_per_sample is not None:
-            attempt["max_output_chars_per_sample"] = config.max_output_chars_per_sample
-        attempts.append(attempt)
         try:
-            output = await run_probe(
-                challenge["prompt"], codex_home=config.codex_home, cwd=config.workdir,
-                model=config.model, effort=config.effort, profile=config.profile,
-                timeout_seconds=config.timeout_seconds, cpr=route, backend=config.backend,
-                max_output_chars_per_sample=config.max_output_chars_per_sample,
-                trace_dir=trace_dir, rules=config.rules,
-            )
-        except InvalidSample as exc:
-            attempt.update(accepted=False, error=str(exc))
+            output, attempt = await request_challenge(config, challenge, attempts, route, keep_reply=keep_reply)
+        except InvalidSample:
             continue
-        except ProbeRuleMatch as exc:
-            attempt.update(accepted=False, error=str(exc), rule_evidence=exc.evidence)
-            raise
-        except ProbeError as exc:
-            attempt.update(accepted=False, error=str(exc))
-            raise
-        if output.received_chars is not None:
-            attempt.update(received_chars=output.received_chars, kept_chars=len(output.text), truncated=output.truncated)
-        if output.timed_out:
-            attempt["timed_out"] = True
-        validation = detector.validate_sample(output.text, challenge["expected_count"])
+        # Keep the raw reply for enrollment, and score only unambiguously complete numbers.
+        text = re.sub(r"\d+\Z", "", output.text) if keep_reply and output.truncated else output.text
+        validation = detector.validate_sample(text, challenge["expected_count"])
+        if keep_reply:
+            try:
+                path = append_fingerprint_sample(
+                    config.database, model=config.model, effort=config.effort, backend=config.backend,
+                    challenge=challenge, output=output, validation=validation, codex_version=version,
+                    account_email=account.email if account else None,
+                )
+            except OSError as exc:
+                attempt["error"] = f"保存指纹回复失败 · {exc}"
+                raise ProbeError(attempt["error"]) from exc
+            if path is not None:
+                attempt["sample_path"] = str(path)
         attempt.update(validation)
         if output.truncated:
             limit = (f"超时 {config.timeout_seconds}s" if output.timed_out
@@ -98,7 +124,7 @@ async def valid_samples(
             logger.info("采样{} · 保留 {} 字符 · 完整数字 {}/{}（最低要求）", limit, len(output.text),
                         validation["parsed_numbers"], validation["minimum_numbers"])
         if validation["accepted"]:
-            yield {"text": output.text, "expected_count": challenge["expected_count"]}
+            yield {"text": text, "expected_count": challenge["expected_count"]}
 
 
 async def score_samples(config: Config, detector: Detector, source: AsyncIterable[Sample]) -> DetectionResult:
@@ -126,20 +152,22 @@ async def score_samples(config: Config, detector: Detector, source: AsyncIterabl
 def finish_check(
     config: Config, detector: Detector, version: str | None, started_at: str,
     attempts: list[dict], score: DetectionResult | None, error: str | None, account: CprAccount | None,
-    action: CheckAction | None = None,
+    action: CheckAction | None = None, *, quick: bool = False,
 ) -> CheckEvent:
-    batch = record_check(config, detector, version, started_at, now(), attempts, score, error, account, action)
+    batch = record_check(config, detector, version, started_at, now(), attempts, score, error, account, action, quick=quick)
     event = build_event(config.model, batch, timezone=config.timezone)
     subject = f"{config.model} · {account.display_email}" if account else config.model
     if error:
         logger.error("#{} {} · {}", batch.id, subject, error)
+    elif quick:
+        logger.info("#{} {} · 快速检查收到回复", batch.id, subject)
     elif score:
         detail = "无有效样本"
         if score["prediction"] is not None:
             detail = (f"第一候选 {score['prediction']} ({score['probability']:.1%})"
                       f" · 库外概率 {score['unknown_probability']:.1%}")
-        logger.log("INFO" if score["outcome"] == "match" else "WARNING",
-                   "#{} {} · {} · {}{}", batch.id, subject, score["outcome"], detail,
+        logger.log("INFO" if batch.outcome == "match" else "WARNING",
+                   "#{} {} · {} · 指纹 {}{}", batch.id, subject, batch.outcome, detail,
                    f" · {score['reason']}" if score["reason"] else "")
     return event
 
@@ -154,10 +182,17 @@ async def sample_account(
     score = None
     decision = None
     attempt_id = None
+    target = route is not None and not recovery
+    quick = target and random.random() >= route.config.spot_check_probability
     try:
-        logger.info("开始采样 {} / {}", config.model, config.effort)
-        score = await score_samples(config, detector, valid_samples(config, detector, attempts, route))
-        decision = evaluate(config.rules, CheckScored(score))
+        if quick:
+            challenge, = detector.generate_challenges(1)
+            await request_challenge(config, challenge, attempts, route, quick=True)
+        else:
+            logger.info("开始采样 {} / {}", config.model, config.effort)
+            source = valid_samples(config, detector, attempts, route, target or config.keep_full_replies, account, version)
+            score = await score_samples(config, detector, source)
+            decision = evaluate(config.rules, CheckScored(score))
     except ProbeRuleMatch as exc:
         decision = exc.decision
         error = str(exc)
@@ -175,7 +210,7 @@ async def sample_account(
             action = replace(action, status="skipped", detail="账号已在漂移分组")
     elif recovery and score and score["outcome"] == "match":
         action = CheckAction("move_to_target", "账号恢复匹配")
-    return finish_check(config, detector, version, started_at, attempts, score, error, account, action)
+    return finish_check(config, detector, version, started_at, attempts, score, error, account, action, quick=quick)
 
 
 async def cpr_round_failure(

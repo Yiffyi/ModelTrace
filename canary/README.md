@@ -42,6 +42,7 @@ admin_api_key = "YOUR_ADMIN_API_KEY"
 target_group_name = "Target Accounts"
 probe_prefix = "@canary/probe"
 workers = 1  # 可选，默认同时检查 1 个账号
+spot_check_probability = 0.1  # 例：正常组每个账号有 10% 的概率跑完整指纹；默认 1.0
 timeout_seconds = 10  # CPR 管理 API 连接、读写和等待连接池的超时（秒）
 max_retries = 2  # 每个请求额外重试的次数
 retry_delay_seconds = 1  # 两次尝试之间的固定等待（秒）
@@ -73,15 +74,30 @@ provider_name = "my-cpr"  # 可选，默认 "canary_cpr"
 
 ```toml
 [rules]
-enabled = ["fingerprint_drift", "upstream_overloaded"]
+enabled = ["fingerprint_drift", "upstream_overloaded", "effort_unsupported"]
 ```
 
 | 规则 | 触发条件和结果 |
 | --- | --- |
 | `fingerprint_drift` | 当前检查的最终结果为 `mismatch`。 |
-| `upstream_overloaded` | 当前 App Server turn 收到首条符合条件的 `error` 通知时立即结束本次采样和当前检查。匹配条件是 `error.additionalDetails` 包含 `Our servers are currently overloaded`，即使 `willRetry` 为 `true`。结果记为故障并触发 `check_failed`。CPR 继续检查后续账号。 |
+| `upstream_overloaded` | App Server 的 `error.additionalDetails` 包含 `Our servers are currently overloaded` 时结束该项采样，包括 `willRetry = true` 的事件。 |
+| `effort_unsupported` | 指纹请求本身明确被上游拒绝所请求的 disabled 档位时，立即触发漂移规则。Codex 的 `effort = "persistent"` 会发送该值。 |
 
-两条规则都可将待测账号移入漂移组。直连或未配置漂移组时，仍记录命中的规则和跳过的转组动作。新增规则时，在 [`rules.py`](src/canary/rules.py) 中实现触发条件和动作并注册规则名，再将该名称加入 `enabled`。
+### 正常组抽查和漂移组恢复
+
+CPR 待测组每个状态正常的账号每轮独立抽签一次，两种路径均使用顶层 `model`、`effort` 和原有数字挑战。
+
+- 抽中时运行完整指纹流程，并将各次采样回复保存为 JSONL。指纹按 `max_samples`、`early_stop_probability` 及可选的 `accepted_model_pattern` 判定。
+- 未抽中时只发一次相同类型的指纹请求，在收到首段非空可见回复时中断，记录为「响应正常」。首段回复前的上游错误仍参与规则判断。
+- 漂移组对每个正常账号都执行指纹评分，沿用相同的采样上限、宽容正则和提前确认阈值。只有评分匹配且转组成功才发出恢复通知。
+
+`[cpr].spot_check_probability` 接受 0 到 1（含端点），默认 1 表示全量指纹检测，0 表示待测组全部进行快速检查。小于 1 时使用 `backend = "app-server"` 接收可见输出增量。直连模式始终进行指纹评分。
+
+### 保存完整指纹回复
+
+正常组抽中的回复自动保存。顶层设置 `keep_full_replies = true` 可同时保存漂移组与直连模式的回复。需要保存时，单次挑战等模型自然结束或达到 `timeout_seconds`，并跳过 `max_output_chars_per_sample` 字符上限。超时的部分文本原样留档，完整且达到数字数量门槛的样本标为 `strict_valid = true`。原始协议 trace 仍由 `app_server_trace_dir` 独立控制。
+
+回复追加到 SQLite 数据库旁的 `effort-samples/`，每个请求型号一个 JSONL 文件，含提示词、原文、账号邮箱、模型、档位和质量标记。例如 GPT-6.3 Astra 的文件为 `effort-samples/gpt-6.3-astra.jsonl`。建库前按可信来源筛选 `strict_valid` 样本，再将选定记录合并到参考数据。
 
 ### 采样上限和提前确认
 
@@ -154,6 +170,7 @@ SQLite 的 `check_actions` 表通过 `check_id` 关联检测结果，保存 `rul
 
 | 结果 | 含义 |
 | --- | --- |
+| `responsive` | 快速检查已收到助手可见回复。 |
 | `match` | 累计评分的第一候选与预期模型相符，或符合 `accepted_model_pattern`。 |
 | `mismatch` | 第一候选未通过型号判定，或补采耗尽后有效样本不足。均判为漂移，记录中附原因。 |
 | `error` | Codex 执行失败或 CPR 操作失败，记录中附故障详情。 |
@@ -180,7 +197,8 @@ events = ["drift_confirmed", "check_failed", "recovered", "round_summary"]
 
 | 订阅事件 | 触发时机 |
 | --- | --- |
-| `drift_confirmed` | 第一候选未通过型号判定，或补采耗尽后有效样本不足。 |
+| `drift_confirmed` | 第一候选未通过型号判定、补采耗尽后有效样本不足，或该请求命中 `effort_unsupported`。 |
+| `responsive` | 快速检查已收到助手可见回复。 |
 | `check_failed` | 采样失败、命中 `upstream_overloaded`，或 CPR 配置同步、账号切换、转组及清理失败。 |
 | `matched` | 达到采样上限或提前确认时，第一候选通过型号判定。 |
 | `recovered` | 漂移组账号的指纹恢复匹配，且已成功移回待测组。 |
@@ -190,6 +208,6 @@ events = ["drift_confirmed", "check_failed", "recovered", "round_summary"]
 
 `canary check` 和 `canary run` 都在单次检测结果写入 SQLite 后推送对应事件，正文附记录 ID。只想接收汇总时，设置 `events = ["round_summary"]`。Bark 使用 Markdown 正文，飞书使用 Markdown 消息卡片。时间均按配置的 `timezone` 显示。
 
-总结标题形如 **🔴 Canary 巡检总结 · 匹配 10/12**。分母是实际检查数，包含匹配、漂移和巡检失败。跳过的账号单独计数。全数匹配为 🟢，出现漂移或故障为 🔴，其余账号均匹配但有跳过、或整轮无可测账号时为 🟡。
+总结标题形如 **🔴 Canary 巡检总结 · 匹配 10/12**。分母是实际检查数。含快速检查通过的账号时，标题汇总通过数，正文分别统计「响应正常」和「指纹匹配」。跳过的账号单独计数。全数匹配为 🟢，出现漂移或故障为 🔴，其余账号均匹配但有跳过、或整轮无可测账号时为 🟡。
 
 CPR 总结在待测组账号处理与清理结束后发送，先展示待测分组名及轮初六类账号的数量（正常、限流、额度耗尽、额度暂停、已停用、错误），再展示待测组的巡检结果。准备失败时，正文注明统计未取得，准备和清理故障也会在总结中列出。完整故障详情可在历史记录中查看。投递失败会记入运行日志，其他渠道继续发送。

@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from canary.cpr import CprAccount
-from canary.events import BatchResult, EventType, RoundFailure, RoundSummary, build_event, format_message
+from canary.events import BatchResult, CheckAction, EventType, RoundFailure, RoundSummary, build_event, format_message
 from canary.notifiers import DeliveryError, verify_receipt
 
 
@@ -88,11 +88,31 @@ class EventTest(unittest.TestCase):
         self.assertIn("- **匹配依据** 第一候选符合宽容模式正则", body)
         self.assertIn("- **检查** #18 · ", body)
 
+    def test_quick_check_and_error_rule_results(self):
+        unsupported = CheckAction("move_to_drift", "上游拒绝推理档位", "effort_unsupported")
+        overload = CheckAction("move_to_drift", "上游过载", "upstream_overloaded")
+        for quick, error, action, kind, title, detail in [
+            (True, None, None, EventType.RESPONSIVE, "🟢 Canary 响应正常", "**快速检查** 已收到可见回复"),
+            (True, "响应超时", None, EventType.CHECK_FAILED, "🔴 Canary 巡检失败", "**故障详情** 响应超时"),
+            (True, "档位被拒绝", unsupported, EventType.DRIFT_CONFIRMED, "🔴 Canary 账号漂移", "**漂移原因** 档位被拒绝"),
+            (False, "档位被拒绝", unsupported, EventType.DRIFT_CONFIRMED, "🔴 Canary 账号漂移", "**漂移原因** 档位被拒绝"),
+            (False, "上游过载", overload, EventType.CHECK_FAILED, "🔴 Canary 巡检失败", "**故障详情** 上游过载"),
+        ]:
+            with self.subTest(quick=quick, kind=kind, action=action):
+                batch = BatchResult(19, None, error, action=action, quick=quick)
+                event = build_event("expected", batch)
+                self.assertEqual(event.kind, kind)
+                actual_title, body = format_message(event)
+                self.assertEqual(actual_title, title)
+                self.assertIn(f"- {detail}", body)
+                self.assertNotIn("**样本**", body)
+
     def test_round_summary_counts_and_errors(self):
         started_at = datetime(2026, 11, 1, 5, 30, tzinfo=UTC)
         summary = RoundSummary(
             "expected", planned=9, started_at=started_at, finished_at=started_at + timedelta(hours=1),
-            counts=Counter({EventType.MATCHED: 2, EventType.DRIFT_CONFIRMED: 4, EventType.CHECK_FAILED: 2}),
+            counts=Counter({EventType.MATCHED: 2, EventType.RESPONSIVE: 1, EventType.DRIFT_CONFIRMED: 3,
+                            EventType.CHECK_FAILED: 2}),
             skipped=1,
             errors=["清理 probe 组 · HTTP 503 " + "详情" * 150],
             failure=RoundFailure.CLEANUP,
@@ -110,7 +130,7 @@ class EventTest(unittest.TestCase):
             "- 已停用 1 · 错误 0\n- future&#95;status 2\n\n**本轮结果**",
             body,
         )
-        self.assertIn("- 待测账号 9 · 已检查 8 · 跳过 1\n- 匹配 2/8 · 漂移 4/8 · 故障 2/8", body)
+        self.assertIn("- 待测账号 9 · 已检查 8 · 跳过 1\n- 匹配 2/8 · 响应正常 1/8 · 漂移 3/8 · 故障 2/8", body)
         self.assertIn("**轮级故障**\n\n- 清理 probe 组 · HTTP 503", body)
         self.assertTrue(body.endswith("…"))
 
@@ -128,17 +148,20 @@ class EventTest(unittest.TestCase):
         self.assertIn("**CPR 账号状态**\n\n未取得", body)
 
     def test_round_summary_title_counts_only_checked_accounts(self):
-        for matches, drifts, failures, skipped, expected_title in [
-            (12, 0, 0, 0, "🟢 Canary 巡检总结 · 匹配 12/12"),
-            (10, 2, 0, 0, "🔴 Canary 巡检总结 · 匹配 10/12"),
-            (10, 0, 2, 1, "🔴 Canary 巡检总结 · 匹配 10/12"),
-            (10, 0, 0, 2, "🟡 Canary 巡检总结 · 匹配 10/10"),
-            (0, 0, 0, 12, "🟡 Canary 巡检总结 · 无可测账号"),
+        for matches, responsive, drifts, failures, skipped, expected_title in [
+            (12, 0, 0, 0, 0, "🟢 Canary 巡检总结 · 匹配 12/12"),
+            (10, 0, 2, 0, 0, "🔴 Canary 巡检总结 · 匹配 10/12"),
+            (10, 0, 0, 2, 1, "🔴 Canary 巡检总结 · 匹配 10/12"),
+            (10, 0, 0, 0, 2, "🟡 Canary 巡检总结 · 匹配 10/10"),
+            (1, 9, 1, 1, 0, "🔴 Canary 巡检总结 · 通过 10/12"),
+            (0, 12, 0, 0, 0, "🟢 Canary 巡检总结 · 通过 12/12"),
+            (0, 0, 0, 0, 12, "🟡 Canary 巡检总结 · 无可测账号"),
         ]:
-            with self.subTest(matches=matches, drifts=drifts, failures=failures, skipped=skipped):
+            with self.subTest(matches=matches, responsive=responsive, drifts=drifts, failures=failures, skipped=skipped):
                 summary = RoundSummary(
-                    "expected", planned=matches + drifts + failures + skipped, skipped=skipped,
-                    counts=Counter({EventType.MATCHED: matches, EventType.DRIFT_CONFIRMED: drifts,
+                    "expected", planned=matches + responsive + drifts + failures + skipped, skipped=skipped,
+                    counts=Counter({EventType.MATCHED: matches, EventType.RESPONSIVE: responsive,
+                                    EventType.DRIFT_CONFIRMED: drifts,
                                     EventType.CHECK_FAILED: failures}),
                 )
                 title, _ = format_message(summary)

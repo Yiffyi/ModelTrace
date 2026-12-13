@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass
 
-from .rules import RuleDecision
+from .rules import CodexError, RuleDecision, evaluate
 
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -30,6 +30,11 @@ class ProbeOutput:
     truncated: bool = False
     received_chars: int | None = None
     timed_out: bool = False
+
+
+def check_probe_rules(rules: tuple[str, ...], error: object, effort: str, will_retry: bool | None = None) -> None:
+    if isinstance(error, dict) and (decision := evaluate(rules, CodexError(error, will_retry, effort))):
+        raise ProbeRuleMatch(decision, {"error": error, "willRetry": will_retry})
 
 
 def diagnostic(summary: str, detail: str | None) -> ProbeError:

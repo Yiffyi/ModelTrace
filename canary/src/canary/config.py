@@ -66,6 +66,7 @@ class CprConfig:
     timeout_seconds: float = 10.0
     max_retries: int = 2
     retry_delay_seconds: float = 1.0
+    spot_check_probability: float = 1.0
 
     def probe_name(self, worker: int) -> str:
         return f"{self.probe_prefix}:{worker}"
@@ -129,9 +130,12 @@ def _cpr_config(value: object) -> CprConfig:
     retry_delay_seconds = value.get("retry_delay_seconds", CprConfig.retry_delay_seconds)
     if type(retry_delay_seconds) not in (int, float) or not 0 <= retry_delay_seconds <= float_info.max:
         raise ConfigError("retry_delay_seconds must be a finite non-negative number")
+    spot_check_probability = value.get("spot_check_probability", CprConfig.spot_check_probability)
+    if type(spot_check_probability) not in (int, float) or not 0 <= spot_check_probability <= 1:
+        raise ConfigError("spot_check_probability must be a number between 0 and 1 inclusive")
     values = {
         key: _config_text(value[key], key) for key in value
-        if key not in {"workers", "timeout_seconds", "max_retries", "retry_delay_seconds"}
+        if key not in {"workers", "timeout_seconds", "max_retries", "retry_delay_seconds", "spot_check_probability"}
     }
     admin_api_key = values["admin_api_key"]
     if not admin_api_key.isascii() or any(char.isspace() for char in admin_api_key):
@@ -150,6 +154,7 @@ def _cpr_config(value: object) -> CprConfig:
         timeout_seconds=float(timeout_seconds),
         max_retries=max_retries,
         retry_delay_seconds=float(retry_delay_seconds),
+        spot_check_probability=float(spot_check_probability),
     )
     for key in ("target_group_name", "drift_group_name"):
         name = values.get(key, "")
@@ -206,6 +211,7 @@ class Config:
     cpr: CprConfig | None = None
     log_file: Path | None = None
     rules: tuple[str, ...] = DEFAULT_RULES
+    keep_full_replies: bool = False
 
 
 def next_run_time(schedule: str, timezone: ZoneInfo, after: datetime) -> datetime:
@@ -323,10 +329,15 @@ def load_config(path: Path) -> Config:
         cpr = _cpr_config(values["cpr"]) if "cpr" in values else None
     except ConfigError as error:
         raise ConfigError(f"{path}: cpr: {error}") from None
+    if cpr is not None and cpr.spot_check_probability < 1 and backend != "app-server":
+        raise ConfigError(f"{path}: cpr.spot_check_probability < 1 requires backend = 'app-server'")
     try:
         rules = _rules_config(values["rules"]) if "rules" in values else Config.rules
     except ConfigError as error:
         raise ConfigError(f"{path}: rules: {error}") from None
+    keep_full_replies = values.get("keep_full_replies", Config.keep_full_replies)
+    if type(keep_full_replies) is not bool:
+        raise ConfigError(f"{path}: 'keep_full_replies' must be a boolean")
     return Config(
         codex_home=codex_home,
         model=string("model"),
@@ -347,4 +358,5 @@ def load_config(path: Path) -> Config:
         cpr=cpr,
         log_file=location("log_file") if "log_file" in values else None,
         rules=rules,
+        keep_full_replies=keep_full_replies,
     )

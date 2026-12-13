@@ -23,14 +23,17 @@ max_samples = 3
 # accepted_model_pattern = 'gpt-6\.2-astra'
 
 database = "canary.sqlite3"
+# Save full fingerprint replies outside normal-group spot checks.
+# Full checks selected by the normal-group spot check probability always save their replies.
+keep_full_replies = false
 workdir = "probe-workdir"  # Exec only. App Server creates a fresh working directory under /tmp per sample.
 # Optional: append logs to this file as well as printing them to stderr.
 # log_file = "logs/canary.log"
 
 # Defaults to fingerprint_drift when omitted. Set enabled = [] to disable rule actions.
-# upstream_overloaded uses error notifications from the app-server backend.
+# effort_unsupported inspects the selected fingerprint request for a terminal rejection of disabled.
 # [rules]
-# enabled = ["fingerprint_drift", "upstream_overloaded"]
+# enabled = ["fingerprint_drift", "upstream_overloaded", "effort_unsupported"]
 
 # Optional CPR account rotation. Use the service root and the group names shown in CPR.
 # Each worker uses a probe group and client key named <probe_prefix>:<worker number>, starting at 1.
@@ -40,6 +43,7 @@ workdir = "probe-workdir"  # Exec only. App Server creates a fresh working direc
 # admin_api_key = "YOUR_ADMIN_API_KEY"
 # probe_prefix = "@canary/probe"
 # workers = 1  # Maximum number of accounts checked in parallel. Defaults to 1.
+# spot_check_probability = 1.0  # Full check probability for each normal-group account. Lower values require app-server.
 # timeout_seconds = 10       # CPR admin HTTP timeout for connect, read, write, and pool waits.
 # max_retries = 2            # Extra attempts per request. Set to 0 for a single attempt.
 # retry_delay_seconds = 1    # Fixed delay between attempts.

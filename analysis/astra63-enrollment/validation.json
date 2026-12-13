@@ -1,0 +1,830 @@
+{
+  "bank_sha256": "963cdb201dc389c767b306accfcf10537d83187d32c26a2f0e12490250013225",
+  "holdout_sha256": "93abc2acade16d6a94a01e78043eb394ca35bcef0bf92b634523186a749b5d66",
+  "operating_point": "default",
+  "grouping": "Non-overlapping per size and model, same account for 6.3; sorted by prompt key and row ID.",
+  "results_by_packet_size": {
+    "1": {
+      "gpt-6.2-astra": {
+        "source_in_bank": true,
+        "available_replies": 7,
+        "packets": 7,
+        "used_replies": 7,
+        "unused_replies": 0,
+        "top1_correct": 5,
+        "accepted_correct": 4,
+        "accepted_incorrect": 1,
+        "rejected": 2,
+        "top1_confusion": {
+          "gpt-6.2-astra": 5,
+          "gpt-6.3-astra": 2
+        },
+        "accepted_confusion": {
+          "gpt-6.2-astra": 4,
+          "gpt-6.3-astra": 1,
+          "reject": 2
+        },
+        "results": [
+          {
+            "row_ids": [
+              "gpt-6.2-astra__query-32__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-astra",
+            "probability": 0.8370879496219203,
+            "expected_probability": 0.8370879496219203,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.07230702024956642,
+            "unknown_probability": 0.09024838130631861,
+            "accepted_model": "gpt-6.2-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-astra__query-19__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.46300835894592374,
+            "expected_probability": 0.42247291745634935,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.42247291745634935,
+            "unknown_probability": 0.10574591049414224,
+            "accepted_model": null,
+            "reject_reason": "insufficient_margin_over_rival"
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-astra__query-13__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-astra",
+            "probability": 0.951276283737465,
+            "expected_probability": 0.951276283737465,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.04100102440672187,
+            "unknown_probability": 0.0075114234952874314,
+            "accepted_model": "gpt-6.2-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-astra__query-07__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.5770636159131931,
+            "expected_probability": 0.3461678376812617,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.3461678376812617,
+            "unknown_probability": 0.0745899824827844,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-astra__query-02__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-astra",
+            "probability": 0.5075473945792407,
+            "expected_probability": 0.5075473945792407,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.05002343788462598,
+            "unknown_probability": 0.4383513935810426,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-astra__query-26__high"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-astra",
+            "probability": 0.6201251600292395,
+            "expected_probability": 0.6201251600292395,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.14249182052006268,
+            "unknown_probability": 0.23586141523764698,
+            "accepted_model": "gpt-6.2-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-astra__query-26__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-astra",
+            "probability": 0.7974156668558579,
+            "expected_probability": 0.7974156668558579,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.1421210981654726,
+            "unknown_probability": 0.060151521789248506,
+            "accepted_model": "gpt-6.2-astra",
+            "reject_reason": null
+          }
+        ]
+      },
+      "gpt-6.2-sol": {
+        "source_in_bank": true,
+        "available_replies": 7,
+        "packets": 7,
+        "used_replies": 7,
+        "unused_replies": 0,
+        "top1_correct": 6,
+        "accepted_correct": 0,
+        "accepted_incorrect": 0,
+        "rejected": 7,
+        "top1_confusion": {
+          "gpt-5.6-terra": 1,
+          "gpt-6.2-sol": 6
+        },
+        "accepted_confusion": {
+          "reject": 7
+        },
+        "results": [
+          {
+            "row_ids": [
+              "gpt-6.2-sol__query-32__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-sol",
+            "probability": 0.19563024753654487,
+            "expected_probability": 0.19563024753654487,
+            "runner_up_candidate": "gpt-6-astra",
+            "runner_up_probability": 0.0961708549782269,
+            "unknown_probability": 0.5898481704870859,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-sol__query-19__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-sol",
+            "probability": 0.37685313032393425,
+            "expected_probability": 0.37685313032393425,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.02185074564964208,
+            "unknown_probability": 0.5919190318967373,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-sol__query-13__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-5.6-terra",
+            "probability": 0.00280958726153668,
+            "expected_probability": 0.0011626712490343239,
+            "runner_up_candidate": "gpt-5.4",
+            "runner_up_probability": 0.0024151209634967487,
+            "unknown_probability": 0.9865376491456954,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-sol__query-07__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-sol",
+            "probability": 0.20668250729719825,
+            "expected_probability": 0.20668250729719825,
+            "runner_up_candidate": "gpt-6-astra",
+            "runner_up_probability": 0.07062475667196212,
+            "unknown_probability": 0.6751657457464099,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-sol__query-02__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-sol",
+            "probability": 0.03777401294032562,
+            "expected_probability": 0.03777401294032562,
+            "runner_up_candidate": "gpt-6.1-sol",
+            "runner_up_probability": 0.010679769278091505,
+            "unknown_probability": 0.94199446211138,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-sol__query-26__high"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-sol",
+            "probability": 0.18745949830599273,
+            "expected_probability": 0.18745949830599273,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.13372616428326098,
+            "unknown_probability": 0.6602478402593364,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-sol__query-26__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-sol",
+            "probability": 0.2656407799229821,
+            "expected_probability": 0.2656407799229821,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.020073314920401316,
+            "unknown_probability": 0.6631341559741901,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          }
+        ]
+      },
+      "gpt-6.3-astra": {
+        "source_in_bank": true,
+        "available_replies": 13,
+        "packets": 13,
+        "used_replies": 13,
+        "unused_replies": 0,
+        "top1_correct": 12,
+        "accepted_correct": 11,
+        "accepted_incorrect": 1,
+        "rejected": 1,
+        "top1_confusion": {
+          "gpt-6.2-astra": 1,
+          "gpt-6.3-astra": 12
+        },
+        "accepted_confusion": {
+          "gpt-6.2-astra": 1,
+          "gpt-6.3-astra": 11,
+          "reject": 1
+        },
+        "results": [
+          {
+            "row_ids": [
+              "954d9a8e428b48cf93450bbfb57f58f1"
+            ],
+            "account_bucket": "holdout-5",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.7468806560512042,
+            "expected_probability": 0.7468806560512042,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.03354601512942979,
+            "unknown_probability": 0.2147077544957518,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "173ef37f092e49248d9eb7945477aa58"
+            ],
+            "account_bucket": "holdout-3",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.873964277098692,
+            "expected_probability": 0.873964277098692,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.010692996640493314,
+            "unknown_probability": 0.11351332920390751,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "f7bfd54d01da44859bdcb36cfc490d0a"
+            ],
+            "account_bucket": "holdout-6",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.6527174303255933,
+            "expected_probability": 0.6527174303255933,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.28678189675488525,
+            "unknown_probability": 0.0602358336556299,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "e8c19bd610cc4e1f83c306e46a3decd9"
+            ],
+            "account_bucket": "holdout-2",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.7043834056060879,
+            "expected_probability": 0.7043834056060879,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.1376558015741083,
+            "unknown_probability": 0.15313385635829335,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "29595848dd70418d8f9c79b8b102f906"
+            ],
+            "account_bucket": "holdout-1",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.8321988128248609,
+            "expected_probability": 0.8321988128248609,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.00881384862607736,
+            "unknown_probability": 0.14913247810991953,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "170b769b21ef4d06875fe508e2c4cb79"
+            ],
+            "account_bucket": "holdout-1",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.8318308768387066,
+            "expected_probability": 0.8318308768387066,
+            "runner_up_candidate": "gpt-6.2-sol",
+            "runner_up_probability": 0.03710121255897103,
+            "unknown_probability": 0.09326411801061936,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "269c0185b76b46839271805ce9925398"
+            ],
+            "account_bucket": "holdout-1",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.8533166735178773,
+            "expected_probability": 0.8533166735178773,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.02073436108435168,
+            "unknown_probability": 0.12282886321987163,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "985b7bfdd0e44aa29c6d21829db17f5e"
+            ],
+            "account_bucket": "holdout-3",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.718916684129558,
+            "expected_probability": 0.718916684129558,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.11488134170046405,
+            "unknown_probability": 0.14618483876128968,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "04f77c44dbcd4bfeb6e00743ef5f7ce9"
+            ],
+            "account_bucket": "holdout-5",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.726280955191849,
+            "expected_probability": 0.726280955191849,
+            "runner_up_candidate": "gpt-6-astra",
+            "runner_up_probability": 0.0461552380976265,
+            "unknown_probability": 0.18170917251422583,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "c7e000070291450bba568192bfe44fc3"
+            ],
+            "account_bucket": "holdout-4",
+            "first_candidate": "gpt-6.2-astra",
+            "probability": 0.6291596271078285,
+            "expected_probability": 0.2971961176864436,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.2971961176864436,
+            "unknown_probability": 0.07259049159337166,
+            "accepted_model": "gpt-6.2-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "1cf146e3a7594c3bb78d2dad655dacca"
+            ],
+            "account_bucket": "holdout-6",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.4291661441497724,
+            "expected_probability": 0.4291661441497724,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.42498812670505803,
+            "unknown_probability": 0.11111337492762784,
+            "accepted_model": null,
+            "reject_reason": "insufficient_margin_over_rival"
+          },
+          {
+            "row_ids": [
+              "ebd74409b3c64cd6ac9d3be0e31abd23"
+            ],
+            "account_bucket": "holdout-4",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.4963930027476445,
+            "expected_probability": 0.4963930027476445,
+            "runner_up_candidate": "gpt-6-astra",
+            "runner_up_probability": 0.10524240172733818,
+            "unknown_probability": 0.2779302980259079,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "ccee9b2e0efb4e05bd8a5c7af411b4b6"
+            ],
+            "account_bucket": "holdout-2",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.5503651124843787,
+            "expected_probability": 0.5503651124843787,
+            "runner_up_candidate": "gpt-6.2-sol",
+            "runner_up_probability": 0.12895277867520663,
+            "unknown_probability": 0.2795511184200533,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          }
+        ]
+      }
+    },
+    "2": {
+      "gpt-6.2-astra": {
+        "source_in_bank": true,
+        "available_replies": 7,
+        "packets": 3,
+        "used_replies": 6,
+        "unused_replies": 1,
+        "top1_correct": 3,
+        "accepted_correct": 3,
+        "accepted_incorrect": 0,
+        "rejected": 0,
+        "top1_confusion": {
+          "gpt-6.2-astra": 3
+        },
+        "accepted_confusion": {
+          "gpt-6.2-astra": 3
+        },
+        "results": [
+          {
+            "row_ids": [
+              "gpt-6.2-astra__query-32__low",
+              "gpt-6.2-astra__query-19__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-astra",
+            "probability": 0.7896386501435918,
+            "expected_probability": 0.7896386501435918,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.14803565847283115,
+            "unknown_probability": 0.0622010420876726,
+            "accepted_model": "gpt-6.2-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-astra__query-13__low",
+              "gpt-6.2-astra__query-07__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-astra",
+            "probability": 0.8477150519708695,
+            "expected_probability": 0.8477150519708695,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.14913971176897373,
+            "unknown_probability": 0.003110934810338857,
+            "accepted_model": "gpt-6.2-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-astra__query-02__low",
+              "gpt-6.2-astra__query-26__high"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-astra",
+            "probability": 0.6157246043375102,
+            "expected_probability": 0.6157246043375102,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.051359770040166695,
+            "unknown_probability": 0.33268639559916335,
+            "accepted_model": "gpt-6.2-astra",
+            "reject_reason": null
+          }
+        ]
+      },
+      "gpt-6.2-sol": {
+        "source_in_bank": true,
+        "available_replies": 7,
+        "packets": 3,
+        "used_replies": 6,
+        "unused_replies": 1,
+        "top1_correct": 3,
+        "accepted_correct": 0,
+        "accepted_incorrect": 0,
+        "rejected": 3,
+        "top1_confusion": {
+          "gpt-6.2-sol": 3
+        },
+        "accepted_confusion": {
+          "reject": 3
+        },
+        "results": [
+          {
+            "row_ids": [
+              "gpt-6.2-sol__query-32__low",
+              "gpt-6.2-sol__query-19__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-sol",
+            "probability": 0.21052367960586568,
+            "expected_probability": 0.21052367960586568,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.018443243190695055,
+            "unknown_probability": 0.7603078456259083,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-sol__query-13__low",
+              "gpt-6.2-sol__query-07__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-sol",
+            "probability": 0.02640366172859985,
+            "expected_probability": 0.02640366172859985,
+            "runner_up_candidate": "gpt-6.1-sol",
+            "runner_up_probability": 0.025837077279100652,
+            "unknown_probability": 0.9195603150227429,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-sol__query-02__low",
+              "gpt-6.2-sol__query-26__high"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-sol",
+            "probability": 0.05329845466394489,
+            "expected_probability": 0.05329845466394489,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.007776802997152693,
+            "unknown_probability": 0.93559716828281,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          }
+        ]
+      },
+      "gpt-6.3-astra": {
+        "source_in_bank": true,
+        "available_replies": 13,
+        "packets": 6,
+        "used_replies": 12,
+        "unused_replies": 1,
+        "top1_correct": 6,
+        "accepted_correct": 6,
+        "accepted_incorrect": 0,
+        "rejected": 0,
+        "top1_confusion": {
+          "gpt-6.3-astra": 6
+        },
+        "accepted_confusion": {
+          "gpt-6.3-astra": 6
+        },
+        "results": [
+          {
+            "row_ids": [
+              "29595848dd70418d8f9c79b8b102f906",
+              "170b769b21ef4d06875fe508e2c4cb79"
+            ],
+            "account_bucket": "holdout-1",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.9278860734826042,
+            "expected_probability": 0.9278860734826042,
+            "runner_up_candidate": "gpt-6.2-sol",
+            "runner_up_probability": 0.003496131896530331,
+            "unknown_probability": 0.06501234678465606,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "e8c19bd610cc4e1f83c306e46a3decd9",
+              "ccee9b2e0efb4e05bd8a5c7af411b4b6"
+            ],
+            "account_bucket": "holdout-2",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.8322728809580785,
+            "expected_probability": 0.8322728809580785,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.02657874848106496,
+            "unknown_probability": 0.12334081963407795,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "173ef37f092e49248d9eb7945477aa58",
+              "985b7bfdd0e44aa29c6d21829db17f5e"
+            ],
+            "account_bucket": "holdout-3",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.9210331816265168,
+            "expected_probability": 0.9210331816265168,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.01102927281648835,
+            "unknown_probability": 0.06709447036778438,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "c7e000070291450bba568192bfe44fc3",
+              "ebd74409b3c64cd6ac9d3be0e31abd23"
+            ],
+            "account_bucket": "holdout-4",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.5478345572697577,
+            "expected_probability": 0.5478345572697577,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.32735358865077613,
+            "unknown_probability": 0.12076779244620865,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "954d9a8e428b48cf93450bbfb57f58f1",
+              "04f77c44dbcd4bfeb6e00743ef5f7ce9"
+            ],
+            "account_bucket": "holdout-5",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.8894328832878178,
+            "expected_probability": 0.8894328832878178,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.004782868966162124,
+            "unknown_probability": 0.10142198055895717,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "f7bfd54d01da44859bdcb36cfc490d0a",
+              "1cf146e3a7594c3bb78d2dad655dacca"
+            ],
+            "account_bucket": "holdout-6",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.6650026349052124,
+            "expected_probability": 0.6650026349052124,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.30720642793499425,
+            "unknown_probability": 0.02744181101610464,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          }
+        ]
+      }
+    },
+    "3": {
+      "gpt-6.2-astra": {
+        "source_in_bank": true,
+        "available_replies": 7,
+        "packets": 2,
+        "used_replies": 6,
+        "unused_replies": 1,
+        "top1_correct": 2,
+        "accepted_correct": 2,
+        "accepted_incorrect": 0,
+        "rejected": 0,
+        "top1_confusion": {
+          "gpt-6.2-astra": 2
+        },
+        "accepted_confusion": {
+          "gpt-6.2-astra": 2
+        },
+        "results": [
+          {
+            "row_ids": [
+              "gpt-6.2-astra__query-32__low",
+              "gpt-6.2-astra__query-19__low",
+              "gpt-6.2-astra__query-13__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-astra",
+            "probability": 0.9475633839606663,
+            "expected_probability": 0.9475633839606663,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.04522540909183838,
+            "unknown_probability": 0.007188348551191163,
+            "accepted_model": "gpt-6.2-astra",
+            "reject_reason": null
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-astra__query-07__low",
+              "gpt-6.2-astra__query-02__low",
+              "gpt-6.2-astra__query-26__high"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-astra",
+            "probability": 0.7897538218768803,
+            "expected_probability": 0.7897538218768803,
+            "runner_up_candidate": "gpt-6.3-astra",
+            "runner_up_probability": 0.12804967894184066,
+            "unknown_probability": 0.08199436590857145,
+            "accepted_model": "gpt-6.2-astra",
+            "reject_reason": null
+          }
+        ]
+      },
+      "gpt-6.2-sol": {
+        "source_in_bank": true,
+        "available_replies": 7,
+        "packets": 2,
+        "used_replies": 6,
+        "unused_replies": 1,
+        "top1_correct": 2,
+        "accepted_correct": 0,
+        "accepted_incorrect": 0,
+        "rejected": 2,
+        "top1_confusion": {
+          "gpt-6.2-sol": 2
+        },
+        "accepted_confusion": {
+          "reject": 2
+        },
+        "results": [
+          {
+            "row_ids": [
+              "gpt-6.2-sol__query-32__low",
+              "gpt-6.2-sol__query-19__low",
+              "gpt-6.2-sol__query-13__low"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-sol",
+            "probability": 0.02826443094168885,
+            "expected_probability": 0.02826443094168885,
+            "runner_up_candidate": "gpt-6-astra",
+            "runner_up_probability": 0.0037900289232779823,
+            "unknown_probability": 0.9638619282016061,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          },
+          {
+            "row_ids": [
+              "gpt-6.2-sol__query-07__low",
+              "gpt-6.2-sol__query-02__low",
+              "gpt-6.2-sol__query-26__high"
+            ],
+            "account_bucket": null,
+            "first_candidate": "gpt-6.2-sol",
+            "probability": 0.06923759368874612,
+            "expected_probability": 0.06923759368874612,
+            "runner_up_candidate": "gpt-6-astra",
+            "runner_up_probability": 0.0018870529859310492,
+            "unknown_probability": 0.9258768821058071,
+            "accepted_model": null,
+            "reject_reason": "outside_library_or_incompatible"
+          }
+        ]
+      },
+      "gpt-6.3-astra": {
+        "source_in_bank": true,
+        "available_replies": 13,
+        "packets": 1,
+        "used_replies": 3,
+        "unused_replies": 10,
+        "top1_correct": 1,
+        "accepted_correct": 1,
+        "accepted_incorrect": 0,
+        "rejected": 0,
+        "top1_confusion": {
+          "gpt-6.3-astra": 1
+        },
+        "accepted_confusion": {
+          "gpt-6.3-astra": 1
+        },
+        "results": [
+          {
+            "row_ids": [
+              "29595848dd70418d8f9c79b8b102f906",
+              "170b769b21ef4d06875fe508e2c4cb79",
+              "269c0185b76b46839271805ce9925398"
+            ],
+            "account_bucket": "holdout-1",
+            "first_candidate": "gpt-6.3-astra",
+            "probability": 0.9577390185733176,
+            "expected_probability": 0.9577390185733176,
+            "runner_up_candidate": "gpt-6.2-astra",
+            "runner_up_probability": 0.0013766240133498524,
+            "unknown_probability": 0.03972819812579341,
+            "accepted_model": "gpt-6.3-astra",
+            "reject_reason": null
+          }
+        ]
+      }
+    }
+  }
+}

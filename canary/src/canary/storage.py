@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -69,8 +70,10 @@ def record_check(
     error: str | None,
     account: CprAccount | None = None,
     action: CheckAction | None = None,
+    *,
+    quick: bool = False,
 ) -> BatchResult:
-    outcome = score["outcome"] if score is not None else "error"
+    batch = BatchResult(id=0, score=score, error=error, account=account, action=action, quick=quick)
     with closing(sqlite3.connect(config.database)) as db, db:
         row = db.execute("""
             INSERT INTO checks (
@@ -82,7 +85,7 @@ def record_check(
             config.model, config.effort, config.profile,
             str(config.codex_home), str(APP_SERVER_TMP_ROOT if config.backend == "app-server" else config.workdir),
             version, detector.bank_sha256,
-            detector.detector_sha256, outcome, json.dumps(attempts),
+            detector.detector_sha256, batch.outcome, json.dumps(attempts),
             json.dumps(score, allow_nan=False) if score is not None else None, error,
         ))
         batch_id = row.lastrowid
@@ -91,7 +94,7 @@ def record_check(
                 INSERT INTO check_actions (check_id, rule_id, attempt_id, action, reason, status, detail)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
             """, (batch_id, action.rule_id, action.attempt_id, action.action, action.reason, action.status, action.detail))
-    return BatchResult(id=batch_id, score=score, error=error, account=account, action=action)
+    return replace(batch, id=batch_id)
 
 
 def read_history(path: Path, limit: int) -> list[sqlite3.Row]:

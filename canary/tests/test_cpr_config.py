@@ -54,6 +54,7 @@ class CprConfigTest(unittest.TestCase):
         self.assertEqual(cpr.timeout_seconds, 10)
         self.assertEqual(cpr.max_retries, 2)
         self.assertEqual(cpr.retry_delay_seconds, 1)
+        self.assertEqual(cpr.spot_check_probability, 1)
         self.assertNotIn(cpr.admin_api_key, repr(cpr))
 
     def test_cpr_retry_settings_allow_fractional_durations_and_zero_retries(self):
@@ -62,6 +63,16 @@ class CprConfigTest(unittest.TestCase):
         self.assertEqual(cpr.max_retries, 0)
         self.assertEqual(cpr.retry_delay_seconds, 0.25)
         self.assertEqual(self.load(CPR_SETTINGS + "retry_delay_seconds = 0\n").cpr.retry_delay_seconds, 0)
+
+    def test_substituting_quick_checks_requires_app_server(self):
+        settings = CPR_SETTINGS + "spot_check_probability = 0.25\n"
+        with self.assertRaisesRegex(ConfigError, "spot_check_probability.*requires backend"):
+            self.load(settings)
+        for probability in ("0", "0.25", "1"):
+            with self.subTest(probability=probability):
+                app_server = 'backend = "app-server"\n' + CPR_SETTINGS
+                config = self.load(app_server + f"spot_check_probability = {probability}")
+                self.assertEqual(config.cpr.spot_check_probability, float(probability))
 
     def test_cpr_names_use_worker_numbers_with_the_configured_prefix(self):
         cpr = self.load(CPR_SETTINGS + 'workers = 12\ndrift_group_name = "Canary 巡检:13"\n').cpr
@@ -110,6 +121,10 @@ class CprConfigTest(unittest.TestCase):
             (CPR_SETTINGS + 'retry_delay_seconds = -0.5\n', "retry_delay_seconds"),
             (CPR_SETTINGS + 'retry_delay_seconds = false\n', "retry_delay_seconds"),
             (CPR_SETTINGS + 'retry_delay_seconds = inf\n', "retry_delay_seconds"),
+            (CPR_SETTINGS + 'spot_check_probability = -0.01\n', "spot_check_probability"),
+            (CPR_SETTINGS + 'spot_check_probability = 1.01\n', "spot_check_probability"),
+            (CPR_SETTINGS + 'spot_check_probability = true\n', "spot_check_probability"),
+            (CPR_SETTINGS + 'spot_check_probability = nan\n', "spot_check_probability"),
         ):
             with self.subTest(settings=settings):
                 with self.assertRaisesRegex(ConfigError, field) as error:

@@ -7,8 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 from textwrap import dedent
+from unittest.mock import patch
 
-from canary.app_server import _Connection, _Output, _run_turn, run_app_server
+from canary.app_server import APP_SERVER_TMP_ROOT, _Connection, _Output, _run_turn, run_app_server
 from canary.probe import ProbeError, ProbeOutput, ProbeRuleMatch
 
 
@@ -32,16 +33,51 @@ class _Stdin:
 
 
 class AppServerProtocolTest(unittest.IsolatedAsyncioTestCase):
-    async def replay(self, events, cap):
+    async def replay(self, events, cap, *, effort="low", rules=(), stop_on_output=False):
         stdout = asyncio.StreamReader()
         for packet in events:
             stdout.feed_data((json.dumps(packet) + "\n").encode())
         stdout.feed_eof()
         stdin = _Stdin()
         output = await _run_turn(
-            _Connection(stdout, stdin), "probe-thread", "probe prompt", "model", "low", _Output(cap), (),
+            _Connection(stdout, stdin), "probe-thread", "probe prompt", "model", effort, _Output(cap), rules,
+            stop_on_output=stop_on_output,
         )
         return output, stdin.packets
+
+    async def test_first_output_ignores_reasoning_and_discards_the_first_visible_text(self):
+        output, requests = await self.replay([
+            event("turn/started", turn={"id": "probe-turn"}),
+            event("item/reasoning/textDelta", itemId="reason", delta="not visible"),
+            event("item/started", item=agent_message("answer", "final_answer")),
+            event("item/agentMessage/delta", itemId="answer", delta=" "),
+            event("item/agentMessage/delta", itemId="answer", delta="31,"),
+        ], cap=None, stop_on_output=True)
+
+        self.assertEqual(output, ProbeOutput("", truncated=True, received_chars=4))
+        self.assertEqual([p["method"] for p in requests], ["turn/start", "turn/interrupt"])
+
+    async def test_first_output_mode_rejects_a_whitespace_only_turn(self):
+        with self.assertRaisesRegex(ProbeError, "did not return visible output"):
+            await self.replay([
+                event("turn/started", turn={"id": "probe-turn"}),
+                event("item/completed", item=agent_message("answer", "final_answer", text=" \n")),
+                event("turn/completed", turn={"id": "probe-turn", "status": "completed"}),
+            ], cap=None, stop_on_output=True)
+
+    async def test_effort_rejection_uses_terminal_error_details(self):
+        error = {
+            "message": "Bad request",
+            "additionalDetails": "Unsupported value: 'disabled' is not supported with the 'gpt-6.3-astra' model.",
+        }
+        with self.assertRaises(ProbeRuleMatch) as raised:
+            await self.replay([
+                event("turn/started", turn={"id": "probe-turn"}),
+                event("turn/completed", turn={"id": "probe-turn", "status": "failed", "error": error}),
+            ], cap=None, effort="persistent", rules=("effort_unsupported",))
+
+        self.assertEqual(raised.exception.decision.rule_id, "effort_unsupported")
+        self.assertEqual(raised.exception.evidence["error"], error)
 
     async def test_interrupted_turn_keeps_only_complete_final_answer_numbers(self):
         output, requests = await self.replay([
@@ -103,13 +139,15 @@ class AppServerProcessTest(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory(dir=scratch)
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+        self.enterContext(patch("canary.app_server.APP_SERVER_TMP_ROOT", self.root))
         self.trace_dir = self.root / "traces" / "probe"
 
-    async def run_child(self, script, *args, timeout_seconds=10, rules=()):
+    async def run_child(self, script, *args, timeout_seconds=10, rules=(), keep_full_reply=False, cap=None):
         return await run_app_server(
             command=[sys.executable, "-c", dedent(script), str(self.root), *args], env=os.environ.copy(),
             prompt="挑战内容", model="local-test-model", effort="low", provider_name=None,
-            max_output_chars=None, timeout_seconds=timeout_seconds, trace_dir=self.trace_dir, rules=rules,
+            max_output_chars=cap, timeout_seconds=timeout_seconds, trace_dir=self.trace_dir, rules=rules,
+            keep_full_reply=keep_full_reply,
         )
 
     def read_trace(self):
@@ -143,7 +181,8 @@ class AppServerProcessTest(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(stream=name):
                     self.assertEqual(stat.S_IMODE((self.trace_dir / name).stat().st_mode), 0o600)
 
-    async def run_turn(self, events, *, timeout_seconds=10, rules=(), stderr="", environments=()):
+    async def run_turn(self, events, *, timeout_seconds=10, rules=(), stderr="", environments=(),
+                       keep_full_reply=False, cap=None):
         return await self.run_child(r"""
             import json
             import sys
@@ -178,7 +217,8 @@ class AppServerProcessTest(unittest.IsolatedAsyncioTestCase):
                         for packet in json.loads(sys.argv[2]):
                             send(packet)
             send({"method": "late/notification"})
-        """, json.dumps(events), stderr, json.dumps(environments), timeout_seconds=timeout_seconds, rules=rules)
+        """, json.dumps(events), stderr, json.dumps(environments), timeout_seconds=timeout_seconds, rules=rules,
+            keep_full_reply=keep_full_reply, cap=cap)
 
     async def test_rule_match_stops_at_the_first_overload_retry_for_the_active_turn(self):
         error = {
@@ -213,7 +253,8 @@ class AppServerProcessTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(streams["stderr"], b"")
         cwd = Path((self.root / "cwd").read_text(encoding="utf-8"))
         requests = {packet["method"]: packet["params"] for packet in map(json.loads, streams["stdin"].splitlines())}
-        self.assertEqual(cwd.parent, Path("/tmp").resolve())
+        self.assertEqual(APP_SERVER_TMP_ROOT, Path("/tmp"))
+        self.assertEqual(cwd.parent, self.root.resolve())
         self.assertNotIn("canary-", cwd.name)
         self.assertEqual(json.loads((self.root / "initial-entries").read_text(encoding="utf-8")), [])
         self.assertFalse(cwd.exists())
@@ -265,6 +306,14 @@ class AppServerProcessTest(unittest.IsolatedAsyncioTestCase):
         output = await self.run_turn([
             event("item/completed", item=agent_message("answer", "final_answer", text="31, 42")),
         ], timeout_seconds=1)
+
+        self.assertEqual(output, ProbeOutput("31, 42", truncated=True, received_chars=6, timed_out=True))
+
+    async def test_collect_timeout_keeps_the_unmodified_prefix_beyond_the_normal_output_cap(self):
+        output = await self.run_turn([
+            event("item/started", item=agent_message("answer", "final_answer")),
+            event("item/agentMessage/delta", itemId="answer", delta="31, 42"),
+        ], timeout_seconds=1, keep_full_reply=True, cap=4)
 
         self.assertEqual(output, ProbeOutput("31, 42", truncated=True, received_chars=6, timed_out=True))
 

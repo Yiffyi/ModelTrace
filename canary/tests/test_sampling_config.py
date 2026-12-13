@@ -51,6 +51,12 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(self.load().rules, ("fingerprint_drift",))
         self.assertEqual(self.load("[rules]\n").rules, ("fingerprint_drift",))
 
+    def test_full_reply_collection_accepts_a_boolean(self):
+        self.assertFalse(self.load().keep_full_replies)
+        self.assertTrue(self.load("keep_full_replies = true").keep_full_replies)
+        with self.assertRaisesRegex(ConfigError, "keep_full_replies"):
+            self.load('keep_full_replies = "false"')
+
     def test_explicit_rules_replace_the_default_in_configured_order(self):
         self.assertEqual(
             self.load('[rules]\nenabled = ["upstream_overloaded"]\n').rules,

@@ -11,8 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .app_server_trace import RecordIO, open_trace
-from .probe import InvalidSample, ProbeError, ProbeOutput, ProbeRuleMatch, diagnostic
-from .rules import AppServerError, evaluate
+from .probe import InvalidSample, ProbeError, ProbeOutput, ProbeRuleMatch, check_probe_rules, diagnostic
 
 
 APP_SERVER_TMP_ROOT = Path("/tmp")
@@ -101,21 +100,22 @@ class _AgentMessage:
 
 
 class _Output:
-    def __init__(self, limit: int | None) -> None:
+    def __init__(self, limit: int | None, *, keep_partial: bool = False) -> None:
         self.limit = limit
+        self.keep_partial = keep_partial
         self.messages: dict[str, _AgentMessage] = {}
         self.received_chars = 0
         self.unsupported_item = False
 
-    def item(self, method: str, item: Any, *, preserve_prefix: bool) -> None:
+    def item(self, method: str, item: Any, *, preserve_prefix: bool) -> bool:
         item_type = item.get("type") if isinstance(item, dict) else None
         if not isinstance(item_type, str):
             raise ProbeError("Codex app-server returned an invalid item")
         if item_type in ("userMessage", "reasoning"):
-            return
+            return False
         if item_type != "agentMessage":
             self.unsupported_item = True
-            return
+            return False
 
         item_id = _identifier(item, "item")
         phase = item.get("phase")
@@ -134,12 +134,15 @@ class _Output:
             agent_message.complete = len(text) >= agent_message.chars
             agent_message.chars = max(agent_message.chars, len(text))
             self.received_chars = other_chars + agent_message.chars
+            return bool(text.strip())
+        return False
 
-    def delta(self, params: dict[str, Any]) -> None:
+    def delta(self, params: dict[str, Any]) -> bool:
         item_id, delta = params.get("itemId"), params.get("delta")
         if not isinstance(item_id, str) or item_id not in self.messages or not isinstance(delta, str):
             raise ProbeError("Codex app-server returned an invalid agent message delta")
         self._append(self.messages[item_id], delta)
+        return bool(delta.strip())
 
     def _append(self, agent_message: _AgentMessage, text: str) -> None:
         if agent_message.final:
@@ -165,7 +168,7 @@ class _Output:
         )
         if truncated:
             # A complete final item may arrive before the turn completion or the deadline.
-            if not (timed_out and full_answer):
+            if not self.keep_partial and not (timed_out and full_answer):
                 text = _TRAILING_DIGITS.sub("", text)
         elif not text.strip():
             raise ProbeError("Codex app-server did not return a final message")
@@ -174,7 +177,7 @@ class _Output:
 
 async def _run_turn(
     connection: _Connection, thread_id: str, prompt: str, model: str, effort: str, output: _Output,
-    rules: tuple[str, ...],
+    rules: tuple[str, ...], *, stop_on_output: bool = False,
 ) -> ProbeOutput:
     await connection.send("turn/start", {
         "threadId": thread_id, "model": model, "effort": effort,
@@ -187,6 +190,7 @@ async def _run_turn(
     while True:
         packet = await connection.read()
         if packet.get("id") == _TURN_START_ID:
+            check_probe_rules(rules, packet.get("error"), effort)
             started_id = _identifier(_result(packet, "turn/start").get("turn"), "turn")
             if turn_id is not None and started_id != turn_id:
                 raise ProbeError("Codex app-server returned conflicting turn IDs")
@@ -215,27 +219,35 @@ async def _run_turn(
                 continue
             status = turn.get("status")
             if status == "failed":
-                raise diagnostic("Codex app-server turn failed", _message(turn.get("error")) or reported_error)
+                error = turn.get("error")
+                check_probe_rules(rules, error, effort)
+                raise diagnostic("Codex app-server turn failed", _message(error) or reported_error)
             if status == "interrupted" and interrupt_error:
                 raise diagnostic("Codex app-server rejected the interrupt request", interrupt_error)
             if status != "completed" and not (status == "interrupted" and interrupt_requested):
                 raise ProbeError(f"Unexpected Codex app-server turn status {status!r}")
+            if stop_on_output and not output.unsupported_item:
+                raise ProbeError("Codex app-server did not return visible output")
             return output.finish(interrupted=status == "interrupted")
         if params.get("turnId") != turn_id:
             continue
 
+        visible_output = False
         if method in ("item/started", "item/completed"):
-            output.item(method, params.get("item"), preserve_prefix=interrupt_requested and output.hit_limit())
+            visible_output = output.item(
+                method, params.get("item"), preserve_prefix=interrupt_requested and output.hit_limit(),
+            )
         elif method == "item/agentMessage/delta":
-            output.delta(params)
+            visible_output = output.delta(params)
         elif method == "error":
             error = params.get("error")
             reported_error = _message(error)
-            if isinstance(error, dict):
-                decision = evaluate(rules, AppServerError(error, params.get("willRetry")))
-                if decision is not None:
-                    raise ProbeRuleMatch(decision, {"error": error, "willRetry": params.get("willRetry")})
+            check_probe_rules(rules, error, effort, params.get("willRetry"))
 
+        if stop_on_output and visible_output and not output.unsupported_item:
+            with suppress(BrokenPipeError, ConnectionResetError):
+                await connection.send("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, _INTERRUPT_ID)
+            return ProbeOutput("", truncated=True, received_chars=output.received_chars)
         if not interrupt_requested and (output.hit_limit() or output.unsupported_item):
             await connection.send("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, _INTERRUPT_ID)
             interrupt_requested = True
@@ -280,7 +292,7 @@ async def _close(
 async def run_app_server(
     command: list[str], env: dict[str, str], prompt: str, model: str, effort: str,
     provider_name: str | None, max_output_chars: int | None, timeout_seconds: int, trace_dir: Path | None = None,
-    rules: tuple[str, ...] = (),
+    rules: tuple[str, ...] = (), *, stop_on_output: bool = False, keep_full_reply: bool = False,
 ) -> ProbeOutput:
     """Run an independent Codex app-server process and ephemeral probe turn."""
     with open_trace(trace_dir) as record, tempfile.TemporaryDirectory(dir=APP_SERVER_TMP_ROOT, prefix="") as cwd:
@@ -293,12 +305,14 @@ async def run_app_server(
             raise diagnostic("Could not start Codex app-server", str(exc)) from exc
         return await _exchange(
             process, record, cwd, prompt, model, effort, provider_name, max_output_chars, timeout_seconds, rules,
+            stop_on_output=stop_on_output, keep_full_reply=keep_full_reply,
         )
 
 
 async def _exchange(
     process: asyncio.subprocess.Process, record: RecordIO | None, cwd: str, prompt: str, model: str, effort: str,
     provider_name: str | None, max_output_chars: int | None, timeout_seconds: int, rules: tuple[str, ...],
+    *, stop_on_output: bool, keep_full_reply: bool,
 ) -> ProbeOutput:
     assert process.stdin is not None and process.stdout is not None and process.stderr is not None
     connection = _Connection(process.stdout, process.stdin, record)
@@ -306,7 +320,7 @@ async def _exchange(
     stderr_task = asyncio.create_task(_drain(process.stderr, "stderr", record, stderr))
     failure = None
     output = None
-    partial = _Output(max_output_chars)
+    partial = _Output(None if stop_on_output or keep_full_reply else max_output_chars, keep_partial=keep_full_reply)
     try:
         async with asyncio.timeout(timeout_seconds):
             await connection.call("initialize", {
@@ -325,8 +339,12 @@ async def _exchange(
             thread_id = _identifier(thread, "thread")
             if thread.get("environments") != []:
                 raise ProbeError("Codex app-server did not confirm an empty thread environment list")
-            output = await _run_turn(connection, thread_id, prompt, model, effort, partial, rules)
+            output = await _run_turn(
+                connection, thread_id, prompt, model, effort, partial, rules, stop_on_output=stop_on_output,
+            )
     except TimeoutError:
+        if stop_on_output:
+            raise ProbeError("Codex app-server timed out before returning visible output") from None
         return partial.finish(timed_out=True)
     except (InvalidSample, ProbeRuleMatch):
         raise
@@ -339,7 +357,7 @@ async def _exchange(
         if detail or isinstance(failure, OSError):
             raise diagnostic(str(failure) or "Codex app-server transport failed", detail) from failure
         raise failure
-    if returncode not in (None, 0):
+    if returncode not in (None, 0) and not stop_on_output:
         raise diagnostic(f"Codex app-server exited with status {returncode}", stderr.decode("utf-8", errors="replace"))
     assert output is not None
     return output

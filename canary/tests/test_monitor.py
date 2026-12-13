@@ -193,6 +193,37 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(handle("target", insufficient).batch.action.status, "succeeded")
         self.assertEqual(groups, ["other", "probe", "added-since-drift", "drift"])
 
+    def test_target_spot_check_and_drift_recovery_use_one_fingerprint_workflow(self):
+        config = replace(load_config(self.config), backend="app-server", profile=None, max_samples=3,
+                         early_stop_probability=0, rules=("effort_unsupported",))
+        settings = CprConfig("https://example.invalid", "admin", "probe", "normal", spot_check_probability=0)
+        route = CprRound(settings, "probe", "normal", "key", "trash", "probe:1")
+        account = CprAccount("a", "probe@example.com", "normal")
+        detector = Detector()
+        prepare_database(config.database)
+        with (Path(__file__).resolve().parents[2] / "data/gpt_reference.jsonl").open() as stream:
+            row = next(r for r in map(json.loads, stream) if r["source"] == config.model and r["strict_valid"])
+
+        def inspect(probe, *, recovery=False, probability=0, expected=config.model):
+            active_route = replace(route, config=replace(settings, spot_check_probability=probability))
+            with patch("canary.monitor.run_probe", return_value=probe) as run:
+                event = asyncio.run(sample_account(replace(config, model=expected), detector, "codex",
+                                                   route=active_route, account=account, recovery=recovery))
+            self.assertEqual(run.await_count, 1)
+            return event
+
+        archive = config.database.parent / "effort-samples" / f"{config.model}.jsonl"
+        self.assertEqual(inspect(ProbeOutput("", True, 2)).kind, EventType.RESPONSIVE)
+        self.assertFalse(archive.exists())
+        self.assertEqual(inspect(ProbeOutput(row["text"]), probability=1).kind, EventType.MATCHED)
+        self.assertEqual(json.loads(archive.read_text())["text"], row["text"])
+        recovered = inspect(ProbeOutput(row["text"]), recovery=True)
+        self.assertEqual(recovered.batch.action.action, "move_to_target")
+        self.assertTrue(recovered.batch.score["threshold_confirmed"])
+        mismatch = inspect(ProbeOutput(row["text"]), recovery=True, expected="different-model")
+        self.assertIsNone(mismatch.batch.action)
+        self.assertEqual(mismatch.batch.score["outcome"], "mismatch")
+
     def test_cumulative_detection_with_exact_and_regex_matching(self):
         detector = Detector()
         reference = Path(__file__).resolve().parents[2] / "data/gpt_reference.jsonl"

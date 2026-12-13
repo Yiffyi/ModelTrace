@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from canary.probe import InvalidSample, ProbeError, ProbeOutput
+from canary.probe import InvalidSample, ProbeError, ProbeOutput, ProbeRuleMatch
 from canary.runner import _probe_output, run_probe
 
 
@@ -21,6 +21,15 @@ def jsonl(*events):
 
 
 class ProbeResultTest(unittest.TestCase):
+    def test_exec_uses_the_terminal_rejection_message_for_effort_rules(self):
+        message = "Bad request (Unsupported value: 'disabled' is not supported with the 'gpt-6.3-astra' model.)"
+        with self.assertRaises(ProbeRuleMatch) as raised:
+            _probe_output(
+                jsonl(*TURN_START, {"type": "turn.failed", "error": {"message": message}}), b"", 1,
+                effort="persistent", rules=("effort_unsupported",),
+            )
+        self.assertEqual(raised.exception.decision.rule_id, "effort_unsupported")
+
     def test_tool_event_requires_a_successful_turn_to_be_retryable(self):
         events = [
             *TURN_START,
