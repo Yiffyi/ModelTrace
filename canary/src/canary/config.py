@@ -3,6 +3,7 @@ import tomllib
 from dataclasses import MISSING, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
+from sys import float_info
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -62,6 +63,9 @@ class CprConfig:
     provider_name: str = "canary_cpr"
     drift_group_name: str | None = None
     workers: int = 1
+    timeout_seconds: float = 10.0
+    max_retries: int = 2
+    retry_delay_seconds: float = 1.0
 
     def probe_name(self, worker: int) -> str:
         return f"{self.probe_prefix}:{worker}"
@@ -116,7 +120,19 @@ def _cpr_config(value: object) -> CprConfig:
     workers = value.get("workers", CprConfig.workers)
     if type(workers) is not int or workers < 1:
         raise ConfigError("workers must be a positive integer")
-    values = {key: _config_text(value[key], key) for key in value if key != "workers"}
+    timeout_seconds = value.get("timeout_seconds", CprConfig.timeout_seconds)
+    if type(timeout_seconds) not in (int, float) or not 0 < timeout_seconds <= float_info.max:
+        raise ConfigError("timeout_seconds must be a finite positive number")
+    max_retries = value.get("max_retries", CprConfig.max_retries)
+    if type(max_retries) is not int or max_retries < 0:
+        raise ConfigError("max_retries must be a non-negative integer")
+    retry_delay_seconds = value.get("retry_delay_seconds", CprConfig.retry_delay_seconds)
+    if type(retry_delay_seconds) not in (int, float) or not 0 <= retry_delay_seconds <= float_info.max:
+        raise ConfigError("retry_delay_seconds must be a finite non-negative number")
+    values = {
+        key: _config_text(value[key], key) for key in value
+        if key not in {"workers", "timeout_seconds", "max_retries", "retry_delay_seconds"}
+    }
     admin_api_key = values["admin_api_key"]
     if not admin_api_key.isascii() or any(char.isspace() for char in admin_api_key):
         raise ConfigError("admin_api_key must contain only ASCII characters without whitespace")
@@ -128,7 +144,13 @@ def _cpr_config(value: object) -> CprConfig:
     if parts.path.rstrip("/").endswith("/v1"):
         raise ConfigError("base_url must point to the CPR root without the /v1 suffix")
     values["base_url"] = parts.geturl().rstrip("/")
-    config = CprConfig(**values, workers=workers)
+    config = CprConfig(
+        **values,
+        workers=workers,
+        timeout_seconds=float(timeout_seconds),
+        max_retries=max_retries,
+        retry_delay_seconds=float(retry_delay_seconds),
+    )
     for key in ("target_group_name", "drift_group_name"):
         name = values.get(key, "")
         prefix, _, suffix = name.rpartition(":")

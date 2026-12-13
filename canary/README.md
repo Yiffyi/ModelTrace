@@ -42,6 +42,9 @@ admin_api_key = "YOUR_ADMIN_API_KEY"
 target_group_name = "Target Accounts"
 probe_prefix = "@canary/probe"
 workers = 1  # 可选，默认同时检查 1 个账号
+timeout_seconds = 10  # CPR 管理 API 连接、读写和等待连接池的超时（秒）
+max_retries = 2  # 每个请求额外重试的次数
+retry_delay_seconds = 1  # 两次尝试之间的固定等待（秒）
 # drift_group_name = "Drift Accounts"  # 可选，启用漂移跟踪
 provider_name = "my-cpr"  # 可选，默认 "canary_cpr"
 ```
@@ -49,6 +52,10 @@ provider_name = "my-cpr"  # 可选，默认 "canary_cpr"
 `base_url` 填 CPR 服务根地址。`workers` 是并发检查的账号数上限，接受正整数，默认 1。每个 worker 使用独立的 probe 组和客户端密钥，两者均命名为 `<probe_prefix>:<worker 编号>`，编号从 1 开始。例如 `workers = 2` 时，上述前缀会得到 `@canary/probe:1` 和 `@canary/probe:2`。为每个 Canary 实例选择独占的前缀，并给待测组和漂移组使用不同于这些派生名称的组名。
 
 每轮开始时，Canary 用管理员凭证查找资源，按需创建并启用各 worker 的 probe 组和客户端密钥，将各密钥限定到该 worker 的组。Canary 分页读取待测组的全部账号，按轮初的状态计数，将 `normal` 账号排入本轮检测。绑定前会再次检查账号状态，状态变化的账号会跳过。
+
+上述三个 HTTP 设置仅作用于 CPR 管理 API。顶层 `timeout_seconds` 单独控制 Codex 采样时限。查询和设置账号分组等可重复的请求，在超时、网络中断或 HTTP 502、503、504 时重试。默认最多尝试 3 次，设 `max_retries = 0` 可关闭重试。超时和等待时间均支持小数秒。
+
+创建分组或密钥时，连接尚未建立的失败可直接重试。若请求可能已送达，Canary 会按名称查询创建结果，找到后继续使用，查不到则报告本轮准备失败。下轮准备时会重新检查已有资源。
 
 `provider_name` 指定 Codex 会话访问 CPR 时使用的自定义 provider。Canary 用这个名称设置 `model_provider` 和对应的 `model_providers` 条目。
 

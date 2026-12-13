@@ -1,18 +1,25 @@
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any
 
 import httpx
+from loguru import logger
 
 from .config import CprConfig
 
 
 MISSING_ACCOUNT_EMAIL = "邮箱未提供"
+_TRANSIENT_HTTP_STATUSES = (502, 503, 504)
 
 
 class CprError(RuntimeError):
     """A CPR admin failure suitable for logging."""
+
+
+class _UnconfirmedWrite(CprError):
+    """The server may have applied the write before its response was lost."""
 
 
 @dataclass(frozen=True)
@@ -88,7 +95,7 @@ class CprClient:
         self._http = httpx.AsyncClient(
             base_url=config.base_url,
             headers={"x-api-key": config.admin_api_key},
-            timeout=10,
+            timeout=config.timeout_seconds,
             follow_redirects=False,
         )
 
@@ -111,12 +118,31 @@ class CprClient:
         *,
         params: dict[str, str | int] | None = None,
         json: dict[str, Any] | None = None,
+        repeatable: bool = False,
     ) -> dict[str, Any]:
         action = f"CPR {method} /api/admin/{route}"
-        try:
-            response = await self._http.request(method, f"api/admin/{route}", params=params, json=json)
-        except (httpx.HTTPError, httpx.InvalidURL) as error:
-            raise CprError(f"{action} 请求失败（{type(error).__name__}: {error}）") from error
+        can_replay = method == "GET" or repeatable
+        for attempt in range(self.config.max_retries + 1):
+            try:
+                response = await self._http.request(method, f"api/admin/{route}", params=params, json=json)
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as error:
+                reason = type(error).__name__
+                message = f"{action} 请求失败（{reason}: {error}）"
+                unsent = isinstance(error, (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout))
+                if not (can_replay or unsent):
+                    raise _UnconfirmedWrite(message) from error
+                if attempt == self.config.max_retries:
+                    raise CprError(message) from error
+            except (httpx.HTTPError, httpx.InvalidURL) as error:
+                raise CprError(f"{action} 请求失败（{type(error).__name__}: {error}）") from error
+            else:
+                if (response.status_code not in _TRANSIENT_HTTP_STATUSES or not can_replay
+                        or attempt == self.config.max_retries):
+                    break
+                reason = f"HTTP {response.status_code}"
+            logger.warning("{} 遇到 {} · {} 秒后重试 {}/{}", action, reason, self.config.retry_delay_seconds,
+                           attempt + 1, self.config.max_retries)
+            await asyncio.sleep(self.config.retry_delay_seconds)
         try:
             envelope = response.json()
         except (ValueError, RecursionError) as error:
@@ -130,7 +156,10 @@ class CprClient:
                 if "code" in envelope:
                     detail = f"{envelope['code']} {detail}"
             reason = f" · {detail}" if detail else ""
-            raise CprError(f"{action} 返回 HTTP {response.status_code}{reason}")
+            message = f"{action} 返回 HTTP {response.status_code}{reason}"
+            if not can_replay and response.status_code in _TRANSIENT_HTTP_STATUSES:
+                raise _UnconfirmedWrite(message)
+            raise CprError(message)
         if isinstance(envelope, dict) and envelope.get("code") == 200 and isinstance(envelope.get("data"), dict):
             return envelope["data"]
         raise CprError(f"{action} 返回了无效的响应")
@@ -167,14 +196,21 @@ class CprClient:
     async def _prepare_probe_group(self, groups: list[dict[str, Any]], name: str) -> str:
         group = _find_name(groups, name, "分组")
         if group is None:
-            created = await self._request(
-                "POST", "account-groups/create", json={"name": name, "color": "#808080FF"},
-            )
-            probe_id = created.get("id")
-            if not isinstance(probe_id, str) or not probe_id:
-                raise CprError("CPR 未返回新建探针组的 ID")
-        else:
-            probe_id = group["id"]
+            try:
+                created = await self._request(
+                    "POST", "account-groups/create", json={"name": name, "color": "#808080FF"},
+                )
+            except _UnconfirmedWrite:
+                logger.warning("创建 CPR 探针组 {!r} 的结果待确认，按名称查询", name)
+                current = [g async for g in self._page_items("account-groups/options", search=name)]
+                group = _find_name(current, name, "分组")
+                if group is None:
+                    raise
+            else:
+                if not isinstance(created.get("id"), str) or not created["id"]:
+                    raise CprError("CPR 未返回新建探针组的 ID")
+                group = {"id": created["id"], "enabled": True}
+        probe_id = group["id"]
 
         # A stale account can belong to several probe groups. Clear them serially
         # before workers start updating account memberships.
@@ -183,8 +219,8 @@ class CprClient:
         except CprError as error:
             raise CprError(f"清理 CPR 探针组 {name!r} 失败 · {error}") from error
 
-        if group is not None and group.get("enabled") is not True:
-            result = await self._request("POST", "account-groups/enable", json={"id": probe_id})
+        if group.get("enabled") is not True:
+            result = await self._request("POST", "account-groups/enable", json={"id": probe_id}, repeatable=True)
             if result.get("id") != probe_id:
                 raise CprError("CPR 未确认探针组已启用")
         return probe_id
@@ -192,20 +228,27 @@ class CprClient:
     async def _prepare_probe_key(self, name: str, probe_id: str) -> str:
         key = await self._find_probe_key(name)
         if key is None:
-            secret = await self._request(
-                "POST", "client-keys/create",
-                json={"name": name, "groupIds": [probe_id], "maxConcurrency": 0, "requestsPerMinute": 0},
-            )
-            key_id = secret.get("id")
-            if not isinstance(key_id, str) or not key_id:
-                raise CprError("CPR 未返回新建探针密钥的 ID")
-        else:
+            try:
+                secret = await self._request(
+                    "POST", "client-keys/create",
+                    json={"name": name, "groupIds": [probe_id], "maxConcurrency": 0, "requestsPerMinute": 0},
+                )
+            except _UnconfirmedWrite:
+                logger.warning("创建 CPR 探针密钥 {!r} 的结果待确认，按名称查询", name)
+                key = await self._find_probe_key(name)
+                if key is None:
+                    raise
+            else:
+                if not isinstance(secret.get("id"), str) or not secret["id"]:
+                    raise CprError("CPR 未返回新建探针密钥的 ID")
+        if key is not None:
             key_id = key["id"]
             key_groups = _group_ids(key)
             if key.get("enabled") is not True or key_groups != [probe_id]:
                 result = await self._request(
                     "POST", "client-keys/batch-update",
                     json={"ids": [key_id], "enabled": True, "groupIds": [probe_id]},
+                    repeatable=True,
                 )
                 if result.get("updated") != 1:
                     raise CprError("CPR 未确认探针密钥已更新")
@@ -262,6 +305,7 @@ class CprClient:
     async def _set_account_groups(self, account_id: str, group_ids: list[str]) -> None:
         result = await self._request(
             "POST", "accounts/batch-update", json={"accountIds": [account_id], "groupIds": group_ids},
+            repeatable=True,
         )
         if result.get("accountIds") != [account_id]:
             raise CprError("CPR 未确认账号分组已更新")

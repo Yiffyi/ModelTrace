@@ -51,7 +51,17 @@ class CprConfigTest(unittest.TestCase):
         self.assertIsNone(cpr.drift_group_name)
         self.assertEqual(cpr.provider_name, "canary_cpr")
         self.assertEqual(cpr.workers, 1)
+        self.assertEqual(cpr.timeout_seconds, 10)
+        self.assertEqual(cpr.max_retries, 2)
+        self.assertEqual(cpr.retry_delay_seconds, 1)
         self.assertNotIn(cpr.admin_api_key, repr(cpr))
+
+    def test_cpr_retry_settings_allow_fractional_durations_and_zero_retries(self):
+        cpr = self.load(CPR_SETTINGS + "timeout_seconds = 2.5\nmax_retries = 0\nretry_delay_seconds = 0.25\n").cpr
+        self.assertEqual(cpr.timeout_seconds, 2.5)
+        self.assertEqual(cpr.max_retries, 0)
+        self.assertEqual(cpr.retry_delay_seconds, 0.25)
+        self.assertEqual(self.load(CPR_SETTINGS + "retry_delay_seconds = 0\n").cpr.retry_delay_seconds, 0)
 
     def test_cpr_names_use_worker_numbers_with_the_configured_prefix(self):
         cpr = self.load(CPR_SETTINGS + 'workers = 12\ndrift_group_name = "Canary 巡检:13"\n').cpr
@@ -91,6 +101,15 @@ class CprConfigTest(unittest.TestCase):
             (CPR_SETTINGS + 'workers = 0\n', "workers must be a positive integer"),
             (CPR_SETTINGS + 'workers = true\n', "workers must be a positive integer"),
             (CPR_SETTINGS + 'workers = 1.5\n', "workers must be a positive integer"),
+            (CPR_SETTINGS + 'timeout_seconds = 0\n', "timeout_seconds"),
+            (CPR_SETTINGS + 'timeout_seconds = true\n', "timeout_seconds"),
+            (CPR_SETTINGS + 'timeout_seconds = nan\n', "timeout_seconds"),
+            (CPR_SETTINGS + 'max_retries = -1\n', "max_retries"),
+            (CPR_SETTINGS + 'max_retries = false\n', "max_retries"),
+            (CPR_SETTINGS + 'max_retries = 2.0\n', "max_retries"),
+            (CPR_SETTINGS + 'retry_delay_seconds = -0.5\n', "retry_delay_seconds"),
+            (CPR_SETTINGS + 'retry_delay_seconds = false\n', "retry_delay_seconds"),
+            (CPR_SETTINGS + 'retry_delay_seconds = inf\n', "retry_delay_seconds"),
         ):
             with self.subTest(settings=settings):
                 with self.assertRaisesRegex(ConfigError, field) as error:
