@@ -204,11 +204,12 @@ class MonitorTest(unittest.TestCase):
         with (Path(__file__).resolve().parents[2] / "data/gpt_reference.jsonl").open() as stream:
             row = next(r for r in map(json.loads, stream) if r["source"] == config.model and r["strict_valid"])
 
-        def inspect(probe, *, recovery=False, probability=0, expected=config.model):
+        def inspect(probe, *, recovery=False, probability=0, expected=config.model, force_full=False):
             active_route = replace(route, config=replace(settings, spot_check_probability=probability))
             with patch("canary.monitor.run_probe", return_value=probe) as run:
                 event = asyncio.run(sample_account(replace(config, model=expected), detector, "codex",
-                                                   route=active_route, account=account, recovery=recovery))
+                                                   route=active_route, account=account, recovery=recovery,
+                                                   force_full=force_full))
             self.assertEqual(run.await_count, 1)
             return event
 
@@ -217,12 +218,20 @@ class MonitorTest(unittest.TestCase):
         self.assertFalse(archive.exists())
         self.assertEqual(inspect(ProbeOutput(row["text"]), probability=1).kind, EventType.MATCHED)
         self.assertEqual(json.loads(archive.read_text())["text"], row["text"])
+        self.assertEqual(inspect(ProbeOutput(row["text"]), force_full=True).kind, EventType.MATCHED)
         recovered = inspect(ProbeOutput(row["text"]), recovery=True)
         self.assertEqual(recovered.batch.action.action, "move_to_target")
         self.assertTrue(recovered.batch.score["threshold_confirmed"])
         mismatch = inspect(ProbeOutput(row["text"]), recovery=True, expected="different-model")
         self.assertIsNone(mismatch.batch.action)
         self.assertEqual(mismatch.batch.score["outcome"], "mismatch")
+
+    def test_check_by_email_requires_cpr(self):
+        for flag in ("-a", "--account"):
+            with self.subTest(flag=flag):
+                result = CliRunner().invoke(app, ["check", "-c", str(self.config), flag, "user@example.org"])
+                self.assertEqual(result.exit_code, 2)
+        self.assertFalse((self.root / "canary.sqlite3").exists())
 
     def test_cumulative_detection_with_exact_and_regex_matching(self):
         detector = Detector()

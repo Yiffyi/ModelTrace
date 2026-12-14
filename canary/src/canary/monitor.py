@@ -12,7 +12,7 @@ from pathlib import Path
 from loguru import logger
 
 from .collection import append_fingerprint_sample
-from .config import Config, next_run_time
+from .config import Config, ConfigError, next_run_time
 from .cpr import CprAccount, CprClient, CprError, CprRound
 from .detection import Challenge, DetectionResult, Detector, Sample
 from .events import CheckAction, CheckEvent, EventType, RoundFailure, RoundSummary, build_event
@@ -175,6 +175,7 @@ def finish_check(
 async def sample_account(
     config: Config, detector: Detector, version: str | None, *,
     route: CprRound | None = None, account: CprAccount | None = None, recovery: bool = False,
+    force_full: bool = False,
 ) -> CheckEvent:
     started_at = now()
     attempts = []
@@ -183,7 +184,7 @@ async def sample_account(
     decision = None
     attempt_id = None
     target = route is not None and not recovery
-    quick = target and random.random() >= route.config.spot_check_probability
+    quick = target and not force_full and random.random() >= route.config.spot_check_probability
     try:
         if quick:
             challenge, = detector.generate_challenges(1)
@@ -275,10 +276,11 @@ async def run_probe_workers(
 async def inspect_cpr_group(
     client: CprClient, routes: list[CprRound], source_group_id: str, config: Config, detector: Detector,
     version: str | None, summary: RoundSummary, inspected: set[str],
+    *, selected_account: CprAccount | None = None,
 ) -> None:
     recovery = source_group_id == routes[0].drift_group_id
     try:
-        members = await client.members(source_group_id)
+        members = [selected_account] if selected_account else await client.members(source_group_id)
     except CprError as exc:
         await cpr_round_failure(config, detector, version, summary, RoundFailure.PREPARE, exc, recovery=recovery)
         return
@@ -298,11 +300,14 @@ async def inspect_cpr_group(
             if not await client.select(account.id, route, source_group_id):
                 logger.info("跳过 CPR 账号 {}，状态已变更", account.display_email)
                 summary.skipped += 1
+                if selected_account is not None:
+                    summary.errors.append(f"{account.display_email} 状态已变更，未执行检测")
                 return
         except CprError as exc:
             event = finish_check(config, detector, version, switching_at, [], None, str(exc), account)
         else:
-            event = await sample_account(config, detector, version, route=route, account=account, recovery=recovery)
+            event = await sample_account(config, detector, version, route=route, account=account, recovery=recovery,
+                                         force_full=selected_account is not None)
 
         summary.counts[event.kind] += 1
         event = await route_account_result(route, source_group_id, account, event, client.move, config.database)
@@ -331,7 +336,7 @@ async def report_summary(config: Config, summary: RoundSummary) -> None:
     await notify(config.notifications, summary)
 
 
-async def check(config: Config, detector: Detector) -> int:
+async def check(config: Config, detector: Detector, *, account_email: str | None = None) -> int:
     summary = RoundSummary(
         config.model, timezone=config.timezone,
         target_group_name=config.cpr.target_group_name if config.cpr else None,
@@ -346,6 +351,17 @@ async def check(config: Config, detector: Detector) -> int:
         return summary.exit_code
 
     async with CprClient(config.cpr) as client:
+        if account_email is not None:
+            try:
+                route, source_id, account = await client.prepare_account(account_email)
+            except CprError as exc:
+                logger.error("单账号巡检失败 · {}", exc)
+                return 2
+            if source_id == route.drift_group_id:
+                summary.target_group_name = config.cpr.drift_group_name
+            await inspect_cpr_group(client, [route], source_id, config, detector, version, summary, set(),
+                                    selected_account=account)
+            return summary.exit_code
         try:
             routes = await client.prepare()
         except CprError as exc:
@@ -364,13 +380,19 @@ async def check(config: Config, detector: Detector) -> int:
         return max(summary.exit_code, recovery.exit_code)
 
 
-async def monitor(config: Config, *, once: bool) -> int:
+async def monitor(config: Config, *, once: bool, account_email: str | None = None) -> int:
+    if account_email is not None:
+        account_email = account_email.strip()
+        if not account_email:
+            raise ConfigError("--account 需要提供完整邮箱")
+        if config.cpr is None:
+            raise ConfigError("--account 需要配置 [cpr]")
     if config.backend == "exec":
         config.workdir.mkdir(parents=True, exist_ok=True)
     prepare_database(config.database)
     detector = Detector()
     if once:
-        return await check(config, detector)
+        return await check(config, detector, account_email=account_email)
     while True:
         scheduled = next_run_time(config.cron, config.timezone, utc_now())
         logger.info("下次巡检 {} ({})", scheduled.isoformat(timespec="seconds"), config.timezone.key)

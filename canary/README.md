@@ -152,11 +152,14 @@ app_server_trace_dir = "logs/app-server"
 
 ```sh
 uv run --project canary canary check -c ~/.config/modeltrace-canary/canary.toml
+uv run --project canary canary check -c ~/.config/modeltrace-canary/canary.toml -a user@example.com
 uv run --project canary canary run -c ~/.config/modeltrace-canary/canary.toml
 uv run --project canary canary history -c ~/.config/modeltrace-canary/canary.toml --limit 20
 ```
 
 `check` 立即执行一次，适合验证配置。`run` 在前台等待下一个 cron 时刻，每轮完成后按当前时间计算下一次触发点。巡检轮次依次运行，期间错过的触发点会跳过。可交给系统服务管理器运行。Ctrl+C 或 SIGTERM 会结束监测。`history` 显示最近的检测结果和样本数。三个命令默认都读取当前目录下的 `canary.toml`。
+
+在 `canary/` 目录中运行 `uv run canary check -a user@example.com`，即可按完整邮箱在 CPR 待测组和漂移组中选取一个正常账号。长选项为 `--account`。手动指定的账号走完整指纹检测，沿用提前停止、回复保存、转组和该组的通知规则。单账号结果写入历史，整轮总结仅在全组巡检时发送。手动检测使用独立的 `<probe_prefix>:manual` 探针组和密钥。
 
 ## 检测结果
 

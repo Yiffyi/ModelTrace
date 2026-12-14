@@ -42,14 +42,14 @@ def command_config(config_file: Path) -> Iterator[Config]:
             logger.remove(sink_id)
 
 
-def execute(config_file: Path, *, once: bool) -> None:
+def execute(config_file: Path, *, once: bool, account_email: str | None = None) -> None:
     async def run(config: Config) -> int:
         task = asyncio.current_task()
         loop = asyncio.get_running_loop()
         if sys.platform != "win32":
             loop.add_signal_handler(signal.SIGTERM, task.cancel)
         try:
-            return await monitor(config, once=once)
+            return await monitor(config, once=once, account_email=account_email)
         finally:
             if sys.platform != "win32":
                 loop.remove_signal_handler(signal.SIGTERM)
@@ -67,9 +67,13 @@ def execute(config_file: Path, *, once: bool) -> None:
 
 
 @app.command()
-def check(config: ConfigFile = Path("canary.toml")) -> None:
+def check(
+    config: ConfigFile = Path("canary.toml"),
+    account: Annotated[str | None, typer.Option("--account", "-a", metavar="EMAIL",
+                                               help="按邮箱对一个 CPR 账号运行完整指纹检测。")] = None,
+) -> None:
     """运行一轮累计采样检测。"""
-    execute(config, once=True)
+    execute(config, once=True, account_email=account)
 
 
 @app.command()
