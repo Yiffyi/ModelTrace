@@ -33,7 +33,7 @@ timezone = "Asia/Singapore"
 
 ### 通过 codex-proxy-rs 轮询账号
 
-在 CPR 中准备待测组并取得管理员 API 密钥。把以下表加入同一个 `canary.toml`。待测组和漂移组填写 CPR 中对应记录的完整名称，区分大小写。配置文件含管理员凭证，请只给运行 Canary 的用户读取权限。
+在 CPR 中准备待测组并取得管理员 API 密钥。把以下表加入同一个 `canary.toml`。待测组、漂移组和中间组填写 CPR 中对应记录的完整名称，区分大小写。配置文件含管理员凭证，请只给运行 Canary 的用户读取权限。
 
 ```toml
 [cpr]
@@ -46,7 +46,9 @@ spot_check_probability = 0.1  # 例：正常组每个账号有 10% 的概率跑�
 timeout_seconds = 10  # CPR 管理 API 连接、读写和等待连接池的超时（秒）
 max_retries = 2  # 每个请求额外重试的次数
 retry_delay_seconds = 1  # 两次尝试之间的固定等待（秒）
-# drift_group_name = "Drift Accounts"  # 可选，启用漂移跟踪
+# 启用漂移跟踪时，以下两项都填写 CPR 中已有的组名
+# drift_group_name = "Drift Accounts"
+# recovery_group_name = "Recovery Accounts"
 provider_name = "my-cpr"  # 可选，默认 "canary_cpr"
 ```
 
@@ -64,9 +66,15 @@ provider_name = "my-cpr"  # 可选，默认 "canary_cpr"
 
 #### 跟踪漂移账号
 
-在 CPR 中创建漂移组，并把它的名称填入 `[cpr].drift_group_name`。待测账号命中下文任一启用的规则时会转入漂移组。转入和转回都保留该账号的其他分组。
+在 CPR 中准备漂移组和中间组，在 `[cpr]` 中分别填写 `drift_group_name` 和 `recovery_group_name`。三个业务组使用不同名称。每次转组只替换源组，保留账号的其他分组。
 
-每轮先完成待测组巡检并推送该组总结，再复查漂移组中状态为 `normal` 的账号。本轮刚转入漂移组的账号从下一轮开始复查。复查通过并成功移回待测组后，Canary 发送 `recovered` 提醒。仍然漂移或遇到故障的账号留在漂移组，结果记入日志和 SQLite。漂移组只推送恢复事件，`check` 的退出码仍取两个阶段的最高值。
+| 当前分组 | 指纹匹配 | 命中已启用的漂移规则 | 其他检测故障 |
+| --- | --- | --- | --- |
+| 待测组 | 留在待测组 | 移入漂移组 | 留在待测组 |
+| 漂移组 | 移入中间组 | 留在漂移组 | 留在漂移组 |
+| 中间组 | 移回待测组，并发送恢复通知 | 移回漂移组 | 留在中间组，下轮复查 |
+
+每轮先检查待测组并发送总结，再依次检查中间组和漂移组。每个正常账号一轮最多检查一次，从漂移组进入中间组的账号最早在下一轮复核。中间组和漂移组均使用完整指纹检测，沿用现有提前停止阈值和宽容正则。两个组只在成功移回待测组后发送恢复通知。单账号手动检查也按账号当前所在组执行一次转组判断。
 
 ### 巡检规则
 
@@ -89,13 +97,13 @@ CPR 待测组每个状态正常的账号每轮独立抽签一次，两种路径�
 
 - 抽中时运行完整指纹流程，并将各次采样回复保存为 JSONL。指纹按 `max_samples`、`early_stop_probability` 及可选的 `accepted_model_pattern` 判定。
 - 未抽中时只发一次相同类型的指纹请求，在收到首段非空可见回复时中断，记录为「响应正常」。首段回复前的上游错误仍参与规则判断。
-- 漂移组对每个正常账号都执行指纹评分，沿用相同的采样上限、宽容正则和提前确认阈值。只有评分匹配且转组成功才发出恢复通知。
+- 中间组和漂移组对每个正常账号都执行指纹评分，沿用相同的采样上限、宽容正则和提前确认阈值。只有评分匹配且转组成功才发出恢复通知。
 
 `[cpr].spot_check_probability` 接受 0 到 1（含端点），默认 1 表示全量指纹检测，0 表示待测组全部进行快速检查。小于 1 时使用 `backend = "app-server"` 接收可见输出增量。直连模式始终进行指纹评分。
 
 ### 保存完整指纹回复
 
-正常组抽中的回复自动保存。顶层设置 `keep_full_replies = true` 可同时保存漂移组与直连模式的回复。需要保存时，单次挑战等模型自然结束或达到 `timeout_seconds`，并跳过 `max_output_chars_per_sample` 字符上限。超时的部分文本原样留档，完整且达到数字数量门槛的样本标为 `strict_valid = true`。原始协议 trace 仍由 `app_server_trace_dir` 独立控制。
+正常组抽中的回复自动保存。顶层设置 `keep_full_replies = true` 可同时保存中间组、漂移组与直连模式的回复。需要保存时，单次挑战等模型自然结束或达到 `timeout_seconds`，并跳过 `max_output_chars_per_sample` 字符上限。超时的部分文本原样留档，完整且达到数字数量门槛的样本标为 `strict_valid = true`。原始协议 trace 仍由 `app_server_trace_dir` 独立控制。
 
 回复追加到 SQLite 数据库旁的 `effort-samples/`，每个请求型号一个 JSONL 文件，含提示词、原文、账号邮箱、模型、档位和质量标记。例如 GPT-6.3 Astra 的文件为 `effort-samples/gpt-6.3-astra.jsonl`。建库前按可信来源筛选 `strict_valid` 样本，再将选定记录合并到参考数据。
 
@@ -120,7 +128,7 @@ early_stop_probability = 0.95
 accepted_model_pattern = 'gpt-6\.2-astra'
 ```
 
-Canary 先比较第一候选与 `model`，也接受完整型号符合正则的第一候选，即使 `model` 尚未收录。正则默认区分大小写，可加 `(?i)` 忽略大小写。提前结束仍使用第一候选自身的概率，只有超过 `early_stop_probability` 才在样本上限前确认。补采耗尽且有效样本不足仍判为漂移。这套判定同时用于待测组巡检和漂移组复查。
+Canary 先比较第一候选与 `model`，也接受完整型号符合正则的第一候选，即使 `model` 尚未收录。正则默认区分大小写，可加 `(?i)` 忽略大小写。提前结束仍使用第一候选自身的概率，只有超过 `early_stop_probability` 才在样本上限前确认。补采耗尽且有效样本不足仍判为漂移。这套判定同时用于待测组巡检以及中间组、漂移组的复查。
 
 ### App Server 后端和输出上限
 
@@ -159,7 +167,7 @@ uv run --project canary canary history -c ~/.config/modeltrace-canary/canary.tom
 
 `check` 立即执行一次，适合验证配置。`run` 在前台等待下一个 cron 时刻，每轮完成后按当前时间计算下一次触发点。巡检轮次依次运行，期间错过的触发点会跳过。可交给系统服务管理器运行。Ctrl+C 或 SIGTERM 会结束监测。`history` 显示最近的检测结果和样本数。三个命令默认都读取当前目录下的 `canary.toml`。
 
-在 `canary/` 目录中运行 `uv run canary check -a user@example.com`，即可按完整邮箱在 CPR 待测组和漂移组中选取一个正常账号。长选项为 `--account`。手动指定的账号走完整指纹检测，沿用提前停止、回复保存、转组和该组的通知规则。单账号结果写入历史，整轮总结仅在全组巡检时发送。手动检测使用独立的 `<probe_prefix>:manual` 探针组和密钥。
+在 `canary/` 目录中运行 `uv run canary check -a user@example.com`，即可按完整邮箱在 CPR 的三个巡检分组中选取一个正常账号。长选项为 `--account`。手动指定的账号走完整指纹检测，沿用提前停止、回复保存、转组和该组的通知规则。单账号结果写入历史，整轮总结仅在全组巡检时发送。手动检测使用独立的 `<probe_prefix>:manual` 探针组和密钥。
 
 ## 检测结果
 
@@ -204,7 +212,7 @@ events = ["drift_confirmed", "check_failed", "recovered", "round_summary"]
 | `responsive` | 快速检查已收到助手可见回复。 |
 | `check_failed` | 采样失败、命中 `upstream_overloaded`，或 CPR 配置同步、账号切换、转组及清理失败。 |
 | `matched` | 达到采样上限或提前确认时，第一候选通过型号判定。 |
-| `recovered` | 漂移组账号的指纹恢复匹配，且已成功移回待测组。 |
+| `recovered` | 中间组账号复核匹配且成功移回待测组。 |
 | `round_summary` | 待测组巡检结束后发送一次，汇总匹配、漂移、失败与跳过的数量，CPR 模式下另附待测分组的账号状态统计。直连模式每轮也发送一次。 |
 
 每个渠道省略 `events` 时默认订阅 `drift_confirmed`、`check_failed` 和 `recovered`。已显式配置 `events` 的渠道，可将 `recovered` 加入列表来接收恢复提醒。配置中的 webhook 和密钥应保存在本机私有的 TOML 文件中。飞书若启用关键词校验，可将 `Canary` 加入允许的关键词。

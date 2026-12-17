@@ -31,7 +31,7 @@ from canary.cpr import CprAccount, CprRound, transferred_group_ids
 from canary.detection import Detector
 from canary.events import EventType, format_message
 from canary.monitor import check, finish_check, monitor, route_account_result, run_probe_workers, sample_account, score_samples
-from canary.probe import ProbeOutput, ProbeRuleMatch
+from canary.probe import ProbeError, ProbeOutput, ProbeRuleMatch
 from canary.rules import RuleDecision
 from canary.storage import prepare_database, record_check
 
@@ -134,8 +134,8 @@ class MonitorTest(unittest.TestCase):
 
     def test_drift_then_recovery_changes_only_the_managed_memberships(self):
         settings = CprConfig(base_url="https://example.invalid", admin_api_key="test", probe_prefix="P",
-                             target_group_name="T", drift_group_name="D")
-        route = CprRound(settings, "probe", "target", "test", "drift", "P:1")
+                             target_group_name="T", drift_group_name="D", recovery_group_name="R")
+        route = CprRound(settings, "probe", "target", "test", "drift", "P:1", "review")
         account = CprAccount("account", "test@example.com", "normal")
         config = replace(load_config(self.config), backend="app-server", profile=None, max_samples=1,
                          rules=("fingerprint_drift", "upstream_overloaded"))
@@ -151,7 +151,7 @@ class MonitorTest(unittest.TestCase):
             with patch("canary.monitor.run_probe", side_effect=probe if isinstance(probe, Exception) else None,
                        return_value=probe):
                 event = asyncio.run(sample_account(settings, detector, None, route=route,
-                                                   account=account, recovery=source == "drift"))
+                                                   account=account, source_group_id=source))
             return asyncio.run(route_account_result(route, source, account, event, move, config.database))
 
         insufficient = ProbeOutput("")
@@ -182,12 +182,20 @@ class MonitorTest(unittest.TestCase):
         with reference.open() as stream:
             rows = (json.loads(line) for line in stream)
             answer = ProbeOutput(next(row["text"] for row in rows if row["source"] == config.model and row["strict_valid"]))
-        groups.extend(["target", "added-since-drift"])
-        recovered = handle("drift", answer)
+        groups.append("added-since-drift")
+        first = handle("drift", answer)
+        self.assertEqual(first.kind, EventType.MATCHED)
+        self.assertEqual(first.batch.action.action, "move_to_recovery")
+        self.assertEqual(groups, ["other", "probe", "added-since-drift", "review"])
+        self.assertIsNone(handle("review", ProbeError("network")).batch.action)
+        self.assertEqual(handle("review", overloaded).batch.action.action, "move_to_drift")
+        self.assertIn("drift", groups)
+        self.assertEqual(handle("drift", answer).batch.action.status, "succeeded")
+        recovered = handle("review", answer)
         self.assertEqual(recovered.kind, EventType.RECOVERED)
         self.assertEqual(recovered.target_group_name, "T")
-        self.assertEqual(groups, ["other", "probe", "target", "added-since-drift"])
-        failed = handle("drift", answer)
+        self.assertEqual(groups, ["other", "probe", "added-since-drift", "target"])
+        failed = handle("review", answer)
         self.assertEqual(failed.kind, EventType.MATCHED)
         self.assertEqual(failed.batch.action.status, "failed")
         self.assertEqual(handle("target", insufficient).batch.action.status, "succeeded")
@@ -197,7 +205,7 @@ class MonitorTest(unittest.TestCase):
         config = replace(load_config(self.config), backend="app-server", profile=None, max_samples=3,
                          early_stop_probability=0, rules=("effort_unsupported",))
         settings = CprConfig("https://example.invalid", "admin", "probe", "normal", spot_check_probability=0)
-        route = CprRound(settings, "probe", "normal", "key", "trash", "probe:1")
+        route = CprRound(settings, "probe", "normal", "key", "trash", "probe:1", "review")
         account = CprAccount("a", "probe@example.com", "normal")
         detector = Detector()
         prepare_database(config.database)
@@ -208,7 +216,7 @@ class MonitorTest(unittest.TestCase):
             active_route = replace(route, config=replace(settings, spot_check_probability=probability))
             with patch("canary.monitor.run_probe", return_value=probe) as run:
                 event = asyncio.run(sample_account(replace(config, model=expected), detector, "codex",
-                                                   route=active_route, account=account, recovery=recovery,
+                                                   route=active_route, account=account, source_group_id="review" if recovery else "normal",
                                                    force_full=force_full))
             self.assertEqual(run.await_count, 1)
             return event

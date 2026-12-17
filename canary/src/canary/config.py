@@ -62,6 +62,7 @@ class CprConfig:
     target_group_name: str
     provider_name: str = "canary_cpr"
     drift_group_name: str | None = None
+    recovery_group_name: str | None = None
     workers: int = 1
     timeout_seconds: float = 10.0
     max_retries: int = 2
@@ -142,8 +143,10 @@ def _cpr_config(value: object) -> CprConfig:
         raise ConfigError("admin_api_key must contain only ASCII characters without whitespace")
     if values["probe_prefix"] != values["probe_prefix"].lstrip():
         raise ConfigError("probe_prefix must start with a non-whitespace character")
-    if values["target_group_name"] == values.get("drift_group_name"):
-        raise ConfigError("target_group_name and drift_group_name must be different")
+    group_keys = ("target_group_name", "drift_group_name", "recovery_group_name")
+    names = [values[key] for key in group_keys if key in values]
+    if len(names) != len(set(names)):
+        raise ConfigError("target_group_name, drift_group_name and recovery_group_name must be different")
     parts = urlsplit(_http_url(values["base_url"], "base_url"))
     if parts.path.rstrip("/").endswith("/v1"):
         raise ConfigError("base_url must point to the CPR root without the /v1 suffix")
@@ -156,9 +159,11 @@ def _cpr_config(value: object) -> CprConfig:
         retry_delay_seconds=float(retry_delay_seconds),
         spot_check_probability=float(spot_check_probability),
     )
-    for key in ("target_group_name", "drift_group_name"):
+    for key in group_keys:
         name = values.get(key, "")
         prefix, _, suffix = name.rpartition(":")
+        if prefix == config.probe_prefix and suffix == "manual":
+            raise ConfigError(f"{key} conflicts with the manual probe group")
         if (
             prefix == config.probe_prefix
             and len(suffix) <= len(str(workers))
@@ -168,6 +173,8 @@ def _cpr_config(value: object) -> CprConfig:
             worker = int(suffix)
             if 1 <= worker <= workers and config.probe_name(worker) == name:
                 raise ConfigError(f"{key} conflicts with a configured probe group")
+    if ("drift_group_name" in values) != ("recovery_group_name" in values):
+        raise ConfigError("configure drift_group_name and recovery_group_name together")
     return config
 
 

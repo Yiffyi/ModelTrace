@@ -33,7 +33,7 @@ class RoundFailure(StrEnum):
 
 @dataclass(frozen=True)
 class CheckAction:
-    action: Literal["move_to_drift", "move_to_target"]
+    action: Literal["move_to_drift", "move_to_recovery", "move_to_target"]
     reason: str
     rule_id: str | None = None
     attempt_id: str | None = None

@@ -48,7 +48,9 @@ workdir = "probe-workdir"  # Exec only. App Server creates a fresh working direc
 # max_retries = 2            # Extra attempts per request. Set to 0 for a single attempt.
 # retry_delay_seconds = 1    # Fixed delay between attempts.
 # target_group_name = "Target Accounts"
-# drift_group_name = "Drift Accounts"  # Optional. Move accounts flagged by rules here for rechecks in later rounds.
+# Configure both existing groups to enable two-round recovery.
+# drift_group_name = "Drift Accounts"
+# recovery_group_name = "Recovery Accounts"
 # provider_name = "my-cpr"  # Codex provider name; defaults to "canary_cpr".
 
 # Optional targets. Each [[notifications]] subscribes independently.

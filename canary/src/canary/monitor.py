@@ -174,7 +174,7 @@ def finish_check(
 
 async def sample_account(
     config: Config, detector: Detector, version: str | None, *,
-    route: CprRound | None = None, account: CprAccount | None = None, recovery: bool = False,
+    route: CprRound | None = None, account: CprAccount | None = None, source_group_id: str | None = None,
     force_full: bool = False,
 ) -> CheckEvent:
     started_at = now()
@@ -183,7 +183,7 @@ async def sample_account(
     score = None
     decision = None
     attempt_id = None
-    target = route is not None and not recovery
+    target = route is not None and source_group_id == route.target_group_id
     quick = target and not force_full and random.random() >= route.config.spot_check_probability
     try:
         if quick:
@@ -207,10 +207,13 @@ async def sample_account(
         logger.info("命中规则 {} · {}", decision.rule_id, decision.reason)
         if route is None or route.drift_group_id is None:
             action = replace(action, status="skipped", detail="未配置 CPR 漂移分组")
-        elif recovery:
+        elif source_group_id == route.drift_group_id:
             action = replace(action, status="skipped", detail="账号已在漂移分组")
-    elif recovery and score and score["outcome"] == "match":
-        action = CheckAction("move_to_target", "账号恢复匹配")
+    elif route and source_group_id and score and score["outcome"] == "match":
+        if source_group_id == route.drift_group_id:
+            action = CheckAction("move_to_recovery", "首次匹配，移入中间组等待下一轮复核")
+        elif source_group_id == route.recovery_group_id:
+            action = CheckAction("move_to_target", "中间组复核匹配")
     return finish_check(config, detector, version, started_at, attempts, score, error, account, action, quick=quick)
 
 
@@ -237,6 +240,10 @@ async def route_account_result(
     if action.action == "move_to_drift":
         destination = route.drift_group_id
         name = route.config.drift_group_name
+        assert destination is not None
+    elif action.action == "move_to_recovery":
+        destination = route.recovery_group_id
+        name = route.config.recovery_group_name
         assert destination is not None
     elif action.action == "move_to_target":
         destination = route.target_group_id
@@ -278,7 +285,7 @@ async def inspect_cpr_group(
     version: str | None, summary: RoundSummary, inspected: set[str],
     *, selected_account: CprAccount | None = None,
 ) -> None:
-    recovery = source_group_id == routes[0].drift_group_id
+    recovery = source_group_id != routes[0].target_group_id
     try:
         members = [selected_account] if selected_account else await client.members(source_group_id)
     except CprError as exc:
@@ -306,8 +313,10 @@ async def inspect_cpr_group(
         except CprError as exc:
             event = finish_check(config, detector, version, switching_at, [], None, str(exc), account)
         else:
-            event = await sample_account(config, detector, version, route=route, account=account, recovery=recovery,
-                                         force_full=selected_account is not None)
+            event = await sample_account(
+                config, detector, version, route=route, account=account, source_group_id=source_group_id,
+                force_full=selected_account is not None,
+            )
 
         summary.counts[event.kind] += 1
         event = await route_account_result(route, source_group_id, account, event, client.move, config.database)
@@ -359,6 +368,8 @@ async def check(config: Config, detector: Detector, *, account_email: str | None
                 return 2
             if source_id == route.drift_group_id:
                 summary.target_group_name = config.cpr.drift_group_name
+            elif source_id == route.recovery_group_id:
+                summary.target_group_name = config.cpr.recovery_group_name
             await inspect_cpr_group(client, [route], source_id, config, detector, version, summary, set(),
                                     selected_account=account)
             return summary.exit_code
@@ -372,12 +383,14 @@ async def check(config: Config, detector: Detector, *, account_email: str | None
         inspected: set[str] = set()
         await inspect_cpr_group(client, routes, routes[0].target_group_id, config, detector, version, summary, inspected)
         await report_summary(config, summary)
-        drift_group_id = routes[0].drift_group_id
-        if drift_group_id is None:
-            return summary.exit_code
-        recovery = RoundSummary(config.model, timezone=config.timezone, target_group_name=config.cpr.drift_group_name)
-        await inspect_cpr_group(client, routes, drift_group_id, config, detector, version, recovery, inspected)
-        return max(summary.exit_code, recovery.exit_code)
+        exit_code = summary.exit_code
+        for group_id, name in ((routes[0].recovery_group_id, config.cpr.recovery_group_name),
+                               (routes[0].drift_group_id, config.cpr.drift_group_name)):
+            if group_id is not None:
+                stage = RoundSummary(config.model, timezone=config.timezone, target_group_name=name)
+                await inspect_cpr_group(client, routes, group_id, config, detector, version, stage, inspected)
+                exit_code = max(exit_code, stage.exit_code)
+        return exit_code
 
 
 async def monitor(config: Config, *, once: bool, account_email: str | None = None) -> int:

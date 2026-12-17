@@ -75,7 +75,7 @@ class CprConfigTest(unittest.TestCase):
                 self.assertEqual(config.cpr.spot_check_probability, float(probability))
 
     def test_cpr_names_use_worker_numbers_with_the_configured_prefix(self):
-        cpr = self.load(CPR_SETTINGS + 'workers = 12\ndrift_group_name = "Canary 巡检:13"\n').cpr
+        cpr = self.load(CPR_SETTINGS + 'workers = 12\ndrift_group_name = "Canary 巡检:13"\nrecovery_group_name = "R"\n').cpr
         self.assertEqual(cpr.workers, 12)
         self.assertEqual(cpr.probe_name(1), "Canary 巡检:1")
         self.assertEqual(cpr.probe_name(12), "Canary 巡检:12")
@@ -86,8 +86,9 @@ class CprConfigTest(unittest.TestCase):
         self.assertEqual(cpr.provider_name, provider_name)
 
     def test_cpr_drift_group_uses_configured_name(self):
-        cpr = self.load(CPR_SETTINGS + 'drift_group_name = "Canary 漂移"\n').cpr
+        cpr = self.load(CPR_SETTINGS + 'drift_group_name = "Canary 漂移"\nrecovery_group_name = "复核"\n').cpr
         self.assertEqual(cpr.drift_group_name, "Canary 漂移")
+        self.assertEqual(cpr.recovery_group_name, "复核")
 
     def test_invalid_cpr_reports_field_without_secrets(self):
         for settings, field in (
@@ -100,6 +101,9 @@ class CprConfigTest(unittest.TestCase):
             (CPR_SETTINGS.replace('"Target Accounts"', '" "'), "target_group_name"),
             (CPR_SETTINGS.replace('"Target Accounts"', '"Canary 巡检:1"'), "target_group_name conflicts"),
             (CPR_SETTINGS + 'drift_group_name = ""\n', "drift_group_name"),
+            (CPR_SETTINGS + 'drift_group_name = "D"\n', "recovery_group_name"),
+            (CPR_SETTINGS + 'recovery_group_name = "R"\n', "drift_group_name"),
+            (CPR_SETTINGS + 'drift_group_name = "D"\nrecovery_group_name = "D"\n', "must be different"),
             (CPR_SETTINGS + 'workers = 12\ndrift_group_name = "Canary 巡检:12"\n', "drift_group_name conflicts"),
             (CPR_SETTINGS + 'drift_group_name = "Target Accounts"\n', "must be different"),
             (CPR_SETTINGS.replace("/gateway/", "/gateway/v1/"), "base_url"),

@@ -41,6 +41,7 @@ class CprRound:
     probe_api_key: str = field(repr=False)
     drift_group_id: str | None
     probe_name: str
+    recovery_group_id: str | None = None
 
 
 def _find_name(records: list[dict[str, Any]], name: str, kind: str) -> dict[str, Any] | None:
@@ -261,25 +262,28 @@ class CprClient:
             raise CprError("CPR 未返回所选探针密钥的凭证")
         return plaintext
 
-    async def _configured_groups(self) -> tuple[list[dict[str, Any]], str, str | None]:
+    async def _configured_groups(self) -> tuple[list[dict[str, Any]], str, str | None, str | None]:
         groups = [group async for group in self._page_items("account-groups/options")]
         target_id = resolve_name(groups, self.config.target_group_name, "分组")["id"]
         drift_id = None
         if self.config.drift_group_name is not None:
             drift_id = resolve_name(groups, self.config.drift_group_name, "分组")["id"]
-        return groups, target_id, drift_id
+        recovery_id = None
+        if self.config.recovery_group_name is not None:
+            recovery_id = resolve_name(groups, self.config.recovery_group_name, "分组")["id"]
+        return groups, target_id, drift_id, recovery_id
 
     async def _prepare_route(
-        self, groups: list[dict[str, Any]], name: str, target_id: str, drift_id: str | None,
+        self, groups: list[dict[str, Any]], name: str, target_id: str, drift_id: str | None, recovery_id: str | None,
     ) -> CprRound:
         probe_id = await self._prepare_probe_group(groups, name)
         plaintext = await self._prepare_probe_key(name, probe_id)
-        return CprRound(self.config, probe_id, target_id, plaintext, drift_id, name)
+        return CprRound(self.config, probe_id, target_id, plaintext, drift_id, name, recovery_id)
 
     async def prepare(self) -> list[CprRound]:
-        groups, target_id, drift_id = await self._configured_groups()
+        groups, target_id, drift_id, recovery_id = await self._configured_groups()
         return [
-            await self._prepare_route(groups, self.config.probe_name(worker), target_id, drift_id)
+            await self._prepare_route(groups, self.config.probe_name(worker), target_id, drift_id, recovery_id)
             for worker in range(1, self.config.workers + 1)
         ]
 
@@ -289,25 +293,22 @@ class CprClient:
         if not email or not email.isprintable():
             raise CprError("请提供账号邮箱")
         name = f"{self.config.probe_prefix}:manual"
-        if name in (self.config.target_group_name, self.config.drift_group_name):
-            raise CprError(f"CPR 手动探针分组 {name!r} 与巡检分组同名")
-
-        groups, target_id, drift_id = await self._configured_groups()
+        groups, target_id, drift_id, recovery_id = await self._configured_groups()
         matches: dict[str, tuple[str, CprAccount]] = {}
-        for source_id in (target_id, drift_id):
+        for source_id in (target_id, recovery_id, drift_id):
             if source_id is None:
                 continue
             for account in await self.members(source_id, search=email):
                 if account.email is not None and account.email.casefold() == email.casefold():
                     matches.setdefault(account.id, (source_id, account))
         if not matches:
-            raise CprError(f"CPR 待测组和漂移组中找不到邮箱 {email!r}")
+            raise CprError(f"CPR 巡检分组中找不到邮箱 {email!r}")
         if len(matches) > 1:
             raise CprError(f"CPR 巡检分组中有多个账号使用邮箱 {email!r}")
         source_id, account = next(iter(matches.values()))
         if account.status != "normal":
             raise CprError(f"CPR 账号 {account.display_email} 当前状态为 {account.status}")
-        route = await self._prepare_route(groups, name, target_id, drift_id)
+        route = await self._prepare_route(groups, name, target_id, drift_id, recovery_id)
         return route, source_id, account
 
     async def members(self, group_id: str, *, search: str | None = None) -> list[CprAccount]:
